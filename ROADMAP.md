@@ -1,0 +1,94 @@
+# Roadmap
+
+Goal: everything the Flink Web Dashboard can show, in the terminal. The first target is
+every read-only view. Actions that change a cluster, such as cancel, savepoint, rescale
+and submit, come after, behind an explicit opt-in.
+
+Endpoints below were checked with GET against Flink 2.2.1. "Off on 2.2.1" means the
+cluster answered but the feature is disabled by configuration there.
+
+## Done in v0.1.0
+
+| Web Dashboard | flinktop | REST |
+|---|---|---|
+| Overview: cluster summary | header line | `/overview`, `/config` |
+| Running and completed jobs | Jobs view, one list, running first | `/jobs/overview` |
+| Job › Overview: vertex list | Vertices section | `/jobs/:jid`, `.../subtasks/metrics` |
+| Job › Overview › vertex Detail | panel under the vertex table | `/jobs/:jid`, its plan and vertices |
+| Job › Checkpoints: overview, history, summary | Checkpoints section | `/jobs/:jid/checkpoints`, `.../config` |
+| Job › Exceptions | Exceptions section | `/jobs/:jid/exceptions` |
+| Task Managers: list | TaskManagers view | `/taskmanagers`, `/taskmanagers/:id/metrics` |
+
+## M1: logs and thread dumps
+
+What someone on site reaches for first when a job misbehaves and port 8081 is closed.
+
+| Web Dashboard | REST | Notes |
+|---|---|---|
+| Job Manager › Log List, Logs, Stdout | `/jobmanager/logs`, `/jobmanager/logs/:name`, `/jobmanager/log`, `/jobmanager/stdout` | viewer with tail, follow and search |
+| Task Manager › Log List, Logs, Stdout | `/taskmanagers/:id/logs`, `.../logs/:name`, `.../log`, `.../stdout` | the same viewer, opened from the TaskManagers view |
+| Job Manager › Thread Dump | `/jobmanager/thread-dump` | 0.3 MB on 2.2.1; needs search |
+| Task Manager › Thread Dump | `/taskmanagers/:id/thread-dump` | 1.4 MB on 2.2.1; needs search and paging |
+
+Logs need care: when Flink runs in containers and logs to the console, the log list is
+empty and `/log` answers 404 or 500, as on 2.2.1. Show that, and point to
+`docker logs` or `kubectl logs`, instead of an error.
+
+## M2: vertex drill-down
+
+The vertex table stays as it is. The panel under it gets tabs, switched with `[` and `]`,
+holding what the Web Dashboard shows under a vertex; `Detail` is today's panel.
+
+| Panel tab | REST | Notes |
+|---|---|---|
+| Detail | `/jobs/:jid` | done in v0.1.0 |
+| SubTasks | `/jobs/:jid/vertices/:vid`, `.../subtasks/:n/attempts/:a` | status, host, records and bytes, attempts |
+| TaskManagers | `/jobs/:jid/vertices/:vid/taskmanagers` | the vertex's subtasks grouped by TaskManager |
+| BackPressure | `/jobs/:jid/vertices/:vid/backpressure` | level and ratios per subtask |
+| Watermarks | `/jobs/:jid/vertices/:vid/watermarks` | per subtask; flag the ones holding the job back |
+| Accumulators | `/jobs/:jid/vertices/:vid/accumulators`, `.../subtasks/accumulators` | |
+| Timeline | `/jobs/:jid/vertices/:vid/subtasktimes` | an ASCII bar per subtask, the vertex part of Job › Timeline |
+
+## M3: checkpoint and job details
+
+| Web Dashboard | REST | Notes |
+|---|---|---|
+| Checkpoint › details per operator | `/jobs/:jid/checkpoints/details/:cid` | sizes, durations, ack progress |
+| Checkpoint › details per subtask | `.../details/:cid/subtasks/:vid` | alignment, sync and async time, persisted data |
+| Checkpoints › Configuration, all fields | `/jobs/:jid/checkpoints/config` | the summary already shows the main ones |
+| Job › Configuration | `/jobs/:jid/config` | execution config and user parameters |
+| Job › Accumulators | `/jobs/:jid/accumulators` | |
+
+## M4: JobManager and TaskManager configuration and metrics
+
+| Web Dashboard | REST | Notes |
+|---|---|---|
+| Job Manager › Configuration | `/jobmanager/config` | searchable key/value list |
+| Job Manager › Environment | `/jobmanager/environment` | JVM version, options, classpath |
+| Job Manager › Metrics | `/jobmanager/metrics` | heap, non-heap, direct, GC, CPU |
+| Task Manager › Metrics | `/taskmanagers/:id` | heap, non-heap, direct, mapped, network, GC |
+
+## M5: metrics and graph
+
+| Web Dashboard | REST | Notes |
+|---|---|---|
+| vertex › Metrics: chosen metrics and charts | `/jobs/:jid/vertices/:vid/metrics`, `/jobmanager/metrics`, `/taskmanagers/:id/metrics` | metric picker; history kept in memory for sparklines |
+| Job › Overview: DAG graph | `/jobs/:jid/plan` | an ASCII drawing; the INPUT column covers it until then |
+| vertex › FlameGraph | `/jobs/:jid/vertices/:vid/flamegraph` | off on 2.2.1, see `rest.flamegraph.enabled`; a text icicle |
+| Profiler results list for JM and TM | `/jobmanager/profiler`, `/taskmanagers/:id/profiler` | off on 2.2.1, see `rest.profiling.enabled`; list only |
+| Submit New Job: uploaded jars | `/jars` | read-only list |
+| Job resource requirements | `/jobs/:jid/resource-requirements` | adaptive scheduler only; 500 on 2.2.1 otherwise |
+
+## Across all milestones
+
+- Absolute timestamps in the cluster's time zone, from `timezone-offset` in `/config`,
+  next to the relative ones.
+- HTTPS for clusters with `rest.ssl.enabled`, through rustls so the musl binary stays static.
+- A clear message for every feature a cluster has disabled, instead of an error.
+- CI that runs the tests and a smoke run against Flink 2.0, 2.1, 2.2 and 2.3.
+
+## After the read-only views
+
+Behind a flag that is off by default, each with a confirmation prompt:
+cancel a job, trigger a checkpoint or savepoint, stop with savepoint, rescale, trigger a
+flame graph or profiler run, submit a jar.
