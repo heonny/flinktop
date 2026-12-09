@@ -1,0 +1,486 @@
+mod checkpoints;
+mod vertex;
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Flex, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style, Stylize};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Paragraph, Row, Table, TableState, Tabs, Wrap};
+
+use crate::api::{ClusterOverview, Job, JobDetail, SectionData, WatchedJob};
+use crate::{App, View, watched_for};
+use unicode_width::UnicodeWidthChar;
+
+pub fn draw(frame: &mut Frame, app: &mut App) {
+    let [header, body, status] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Fill(1),
+        Constraint::Length(1),
+    ])
+    .areas(frame.area());
+
+    frame.render_widget(header_line(app), header);
+    match (&app.view, &app.snapshot) {
+        (_, None) => frame.render_widget(placeholder(app), body),
+        (View::Jobs, Some(snapshot)) => {
+            let table = jobs_table(&snapshot.jobs, body);
+            frame.render_stateful_widget(table, body, &mut app.table);
+        }
+        (View::JobDetail(watch), Some(snapshot)) => match watched_for(&app.view, Some(snapshot)) {
+            Some(watched) => render_job_detail(
+                frame,
+                body,
+                watched,
+                &mut app.detail_table,
+                &mut app.panel_scroll,
+            ),
+            None => frame.render_widget(message(format!("Loading job {}...", watch.jid)), body),
+        },
+    }
+    frame.render_widget(status_line(app), status);
+}
+
+fn message<'a>(text: impl Into<Line<'a>>) -> Paragraph<'a> {
+    Paragraph::new(text.into())
+        .wrap(Wrap { trim: true })
+        .block(Block::bordered())
+}
+
+fn render_job_detail(
+    frame: &mut Frame,
+    area: Rect,
+    watched: &WatchedJob,
+    selection: &mut TableState,
+    panel_scroll: &mut u16,
+) {
+    let loaded = match &watched.loaded {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            let text = format!("Could not load job {}: {error}", watched.watch.jid);
+            frame.render_widget(message(text.red()), area);
+            return;
+        }
+    };
+    let detail = &loaded.detail;
+    let [info, tabs, content] = Layout::vertical([
+        Constraint::Length(3),
+        Constraint::Length(1),
+        Constraint::Fill(1),
+    ])
+    .areas(area);
+
+    let info_line = Line::from(vec![
+        Span::styled(detail.state.as_str(), state_style(&detail.state)),
+        format!("  duration {}", format_duration(detail.duration)).into(),
+        format!("  job id {}", detail.jid).dark_gray(),
+    ]);
+    let title = format!(" {} ", detail.name);
+    frame.render_widget(
+        Paragraph::new(info_line).block(Block::bordered().title(title)),
+        info,
+    );
+
+    let tab_index = match loaded.section {
+        SectionData::Vertices => 0,
+        SectionData::Checkpoints(_) => 1,
+    };
+    frame.render_widget(
+        Tabs::new([" 1 Vertices ", " 2 Checkpoints "])
+            .select(tab_index)
+            .highlight_style(Style::new().add_modifier(Modifier::REVERSED)),
+        tabs,
+    );
+
+    match &loaded.section {
+        SectionData::Vertices => render_vertices(frame, content, detail, selection, panel_scroll),
+        SectionData::Checkpoints(Ok(checkpoints)) => {
+            checkpoints::render(frame, content, checkpoints, selection)
+        }
+        SectionData::Checkpoints(Err(error)) => frame.render_widget(
+            message(format!("Could not load checkpoints: {error}").red()),
+            content,
+        ),
+    }
+}
+
+/// Table rows are cut to one line; the panel under the table shows the selected vertex
+/// in detail: its operator tree in place of the chained name, and every input.
+fn render_vertices(
+    frame: &mut Frame,
+    area: Rect,
+    detail: &JobDetail,
+    selection: &mut TableState,
+    panel_scroll: &mut u16,
+) {
+    let selected = selection
+        .selected()
+        .and_then(|row| detail.vertices.get(row));
+    // At most half the area, so a tall operator tree cannot squeeze the table away.
+    let panel_height = vertex::panel_height(detail, selected).min(area.height / 2);
+    let [table_area, panel] =
+        Layout::vertical([Constraint::Fill(1), Constraint::Length(panel_height)]).areas(area);
+    let table = vertices_table(detail, table_area);
+    frame.render_stateful_widget(table, table_area, selection);
+    vertex::render_panel(frame, panel, detail, selected, panel_scroll);
+}
+
+fn vertex_label(detail: &JobDetail, vertex_id: &str) -> String {
+    detail
+        .vertex_number(vertex_id)
+        .map_or_else(|| "?".to_owned(), |n| n.to_string())
+}
+
+fn vertices_table(detail: &JobDetail, area: Rect) -> Table<'_> {
+    let widths = [
+        Constraint::Length(3),
+        Constraint::Length(12),
+        Constraint::Fill(1),
+        Constraint::Length(20),
+        Constraint::Length(4),
+        Constraint::Length(5),
+        Constraint::Length(5),
+        Constraint::Length(8),
+        Constraint::Length(8),
+    ];
+    let columns = column_widths(area, &widths);
+    let rows = detail.vertices.iter().enumerate().map(|(i, vertex)| {
+        let inputs: Vec<String> = detail
+            .inputs_of(&vertex.id)
+            .iter()
+            .map(|input| {
+                let strategy = abbreviate_ship_strategy(&input.ship_strategy);
+                format!("{} {strategy}", vertex_label(detail, &input.id))
+            })
+            .collect();
+        let load = vertex.load.as_ref();
+        let cells = [
+            Span::raw((i + 1).to_string()),
+            Span::styled(vertex.status.as_str(), state_style(&vertex.status)),
+            Span::raw(vertex.name.as_str()),
+            Span::raw(if inputs.is_empty() {
+                "-".to_owned()
+            } else {
+                inputs.join(", ")
+            }),
+            Span::raw(vertex.parallelism.to_string()),
+            ratio_span(load.and_then(|l| l.busy_ratio), busy_style),
+            ratio_span(load.and_then(|l| l.backpressured_ratio), backpressure_style),
+            Span::raw(format_rate(load.and_then(|l| l.records_in_per_sec))),
+            Span::raw(format_rate(load.and_then(|l| l.records_out_per_sec))),
+        ];
+        fitted_row(cells, &columns)
+    });
+    let header = [
+        "#", "STATUS", "NAME", "INPUT", "PAR", "BUSY", "BP", "IN/s", "OUT/s",
+    ];
+    Table::new(rows, widths)
+        .header(Row::new(header).bold())
+        .block(Block::bordered().title(format!(" Vertices ({}) ", detail.vertices.len())))
+        .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED))
+}
+
+fn ratio_span(ratio: Option<f64>, style: fn(f64) -> Style) -> Span<'static> {
+    match ratio {
+        Some(r) => Span::styled(format!("{:.0}%", r * 100.0), style(r)),
+        None => Span::raw("-"),
+    }
+}
+
+fn busy_style(ratio: f64) -> Style {
+    match ratio {
+        r if r >= 0.8 => Style::new().red().bold(),
+        r if r >= 0.5 => Style::new().yellow(),
+        _ => Style::new(),
+    }
+}
+
+/// Same grading as Flink's back pressure docs: up to 10% OK, up to 50% LOW, above HIGH.
+fn backpressure_style(ratio: f64) -> Style {
+    match ratio {
+        r if r > 0.5 => Style::new().red().bold(),
+        r if r > 0.1 => Style::new().yellow(),
+        _ => Style::new(),
+    }
+}
+
+/// Short enough that a vertex fed by two inputs ("1 BCAST, 2 REBAL") fits the column.
+fn abbreviate_ship_strategy(strategy: &str) -> &str {
+    match strategy {
+        "FORWARD" => "FWD",
+        "REBALANCE" => "REBAL",
+        "BROADCAST" => "BCAST",
+        other => other,
+    }
+}
+
+fn format_rate(per_sec: Option<f64>) -> String {
+    match per_sec {
+        None => "-".into(),
+        Some(v) if v < 1_000.0 => format!("{v:.0}"),
+        Some(v) if v < 1_000_000.0 => format!("{:.1}k", v / 1_000.0),
+        Some(v) => format!("{:.1}M", v / 1_000_000.0),
+    }
+}
+
+fn header_line(app: &App) -> Line<'static> {
+    let mut spans = vec![
+        " flinktop ".bold().reversed(),
+        format!(" {}", app.url).into(),
+    ];
+    if let Some(snapshot) = &app.snapshot {
+        spans.extend(cluster_spans(&snapshot.cluster));
+    }
+    Line::from(spans)
+}
+
+fn cluster_spans(c: &ClusterOverview) -> Vec<Span<'static>> {
+    let failed = format!("{} failed", c.jobs_failed);
+    vec![
+        format!("  Flink {}", c.flink_version).into(),
+        format!("  TM {}", c.taskmanagers).into(),
+        format!("  slots {}/{} free", c.slots_available, c.slots_total).into(),
+        format!("  jobs {} running", c.jobs_running).green(),
+        format!(" {} finished", c.jobs_finished).into(),
+        format!(" {} canceled ", c.jobs_cancelled).into(),
+        if c.jobs_failed > 0 {
+            failed.red().bold()
+        } else {
+            failed.into()
+        },
+    ]
+}
+
+fn jobs_table(jobs: &[Job], area: Rect) -> Table<'_> {
+    let widths = [
+        Constraint::Length(12),
+        Constraint::Fill(1),
+        Constraint::Length(10),
+        Constraint::Length(7),
+        Constraint::Length(32),
+    ];
+    let columns = column_widths(area, &widths);
+    let rows = jobs.iter().map(|job| {
+        let cells = [
+            Span::styled(job.state.as_str(), state_style(&job.state)),
+            Span::raw(job.name.as_str()),
+            Span::raw(format_duration(job.duration)),
+            Span::raw(format!("{}/{}", job.tasks.running, job.tasks.total)),
+            Span::raw(job.jid.as_str()).dark_gray(),
+        ];
+        fitted_row(cells, &columns)
+    });
+    Table::new(rows, widths)
+        .header(Row::new(["STATE", "NAME", "DURATION", "TASKS", "JOB ID"]).bold())
+        .block(Block::bordered().title(format!(" Jobs ({}) ", jobs.len())))
+        .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED))
+}
+
+/// The widths `Table` will give each column inside a bordered block: same constraints,
+/// and its defaults of `Flex::Start`, spacing 1 and no highlight symbol. Setting a
+/// highlight symbol or column spacing on a table would need the same change here.
+fn column_widths(table_area: Rect, constraints: &[Constraint]) -> Vec<u16> {
+    let inner = Block::bordered().inner(table_area);
+    Layout::horizontal(constraints.iter().copied())
+        .flex(Flex::Start)
+        .spacing(1)
+        .split(inner)
+        .iter()
+        .map(|column| column.width)
+        .collect()
+}
+
+/// A row whose cells end in "…" where they do not fit, instead of the table cutting
+/// them silently. The full text stays reachable: a job's name is the title of its
+/// detail view, and the vertex and checkpoint tables have a panel for the selected row.
+fn fitted_row<'a>(cells: impl IntoIterator<Item = Span<'a>>, widths: &[u16]) -> Row<'a> {
+    Row::new(
+        cells
+            .into_iter()
+            .zip(widths)
+            .map(|(cell, &width)| ellipsize(cell, usize::from(width))),
+    )
+}
+
+fn ellipsize(span: Span<'_>, width: usize) -> Span<'_> {
+    // Summed per char, the same measure as the cut below; a whole-string width can
+    // differ by one for emoji sequences and let a "fitting" cell overflow.
+    let char_width = |ch: char| ch.width().unwrap_or(0);
+    if span.content.chars().map(char_width).sum::<usize>() <= width {
+        return span;
+    }
+    if width == 0 {
+        return Span::styled("", span.style);
+    }
+    let budget = width - 1;
+    let mut used = 0;
+    let mut end = 0;
+    for (index, ch) in span.content.char_indices() {
+        let ch_width = char_width(ch);
+        if used + ch_width > budget {
+            break;
+        }
+        used += ch_width;
+        end = index + ch.len_utf8();
+    }
+    Span::styled(format!("{}…", &span.content[..end]), span.style)
+}
+
+fn placeholder(app: &App) -> Paragraph<'_> {
+    let text = match &app.last_error {
+        Some(_) => "Could not reach the JobManager. Retrying...",
+        None => "Connecting...",
+    };
+    Paragraph::new(text).block(Block::bordered().title(" Jobs "))
+}
+
+fn status_line(app: &App) -> Line<'_> {
+    let keys = match app.view {
+        View::Jobs => " q quit  j/k move  enter open  r refresh ",
+        View::JobDetail(_) => {
+            " esc back  tab section  j/k move  pgup/pgdn panel  q quit  r refresh "
+        }
+    }
+    .dark_gray();
+    match (&app.last_error, app.last_update) {
+        (Some(error), Some(at)) => Line::from(vec![
+            format!(" ERROR {error} (data is {}s old) ", at.elapsed().as_secs()).red(),
+            keys,
+        ]),
+        (Some(error), None) => Line::from(vec![format!(" ERROR {error} ").red(), keys]),
+        (None, Some(at)) => Line::from(vec![
+            format!(" updated {}s ago ", at.elapsed().as_secs()).into(),
+            keys,
+        ]),
+        (None, None) => Line::from(keys),
+    }
+}
+
+fn state_style(state: &str) -> Style {
+    let color = match state {
+        "RUNNING" => Color::Green,
+        "FAILED" | "FAILING" => Color::Red,
+        "RESTARTING" | "INITIALIZING" | "CREATED" | "RECONCILING" => Color::Yellow,
+        "FINISHED" => Color::Blue,
+        "CANCELED" | "CANCELLING" | "SUSPENDED" => Color::DarkGray,
+        _ => Color::Reset,
+    };
+    Style::new().fg(color)
+}
+
+/// Short spans such as checkpoint durations, where seconds would round to zero.
+fn format_millis(ms: i64) -> String {
+    match ms {
+        ms if ms < 0 => "-".into(),
+        ms if ms < 1_000 => format!("{ms}ms"),
+        ms if ms < 60_000 => format!("{:.1}s", ms as f64 / 1_000.0),
+        ms => format_duration(ms),
+    }
+}
+
+fn format_ago(epoch_ms: i64) -> String {
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    if epoch_ms <= 0 {
+        return "-".into();
+    }
+    format!("{} ago", format_duration((now_ms - epoch_ms).max(0)))
+}
+
+fn format_bytes(bytes: i64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    if bytes < 0 {
+        return "-".into();
+    }
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+fn format_count(count: i64) -> String {
+    let digits = count.unsigned_abs().to_string();
+    let mut grouped = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    if count < 0 {
+        format!("-{grouped}")
+    } else {
+        grouped
+    }
+}
+
+fn format_duration(ms: i64) -> String {
+    if ms < 0 {
+        return "-".into();
+    }
+    let secs = ms / 1000;
+    let (d, h, m, s) = (secs / 86_400, secs / 3600 % 24, secs / 60 % 60, secs % 60);
+    match (d, h, m) {
+        (0, 0, 0) => format!("{s}s"),
+        (0, 0, _) => format!("{m}m {s:02}s"),
+        (0, _, _) => format!("{h}h {m:02}m"),
+        _ => format!("{d}d {h:02}h"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        ellipsize, format_bytes, format_count, format_duration, format_millis, format_rate,
+    };
+    use ratatui::text::Span;
+
+    #[test]
+    fn formats_duration_with_two_most_significant_units() {
+        assert_eq!(format_duration(-1), "-");
+        assert_eq!(format_duration(5_400), "5s");
+        assert_eq!(format_duration(125_000), "2m 05s");
+        assert_eq!(format_duration(3_723_000), "1h 02m");
+        assert_eq!(format_duration(90_061_000), "1d 01h");
+    }
+
+    #[test]
+    fn formats_rate_with_unit_suffix() {
+        assert_eq!(format_rate(None), "-");
+        assert_eq!(format_rate(Some(341.4)), "341");
+        assert_eq!(format_rate(Some(8_420.0)), "8.4k");
+        assert_eq!(format_rate(Some(2_500_000.0)), "2.5M");
+    }
+
+    #[test]
+    fn ellipsizes_by_display_width() {
+        let cut = |text: &'static str, width| ellipsize(Span::raw(text), width).content;
+
+        assert_eq!(cut("Source", 6), "Source");
+        assert_eq!(cut("Source: Kafka", 8), "Source:…");
+        assert_eq!(cut("작업이름", 5), "작업…");
+        assert_eq!(cut("abc", 0), "");
+    }
+
+    #[test]
+    fn formats_millis_and_bytes() {
+        assert_eq!(format_millis(191), "191ms");
+        assert_eq!(format_millis(2_982), "3.0s");
+        assert_eq!(format_millis(600_000), "10m 00s");
+        assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(125_276), "122.3 KB");
+        assert_eq!(format_bytes(3 * 1024 * 1024 * 1024), "3.0 GB");
+        assert_eq!(format_count(0), "0");
+        assert_eq!(format_count(6_559), "6,559");
+        assert_eq!(format_count(20_382_465), "20,382,465");
+    }
+}
