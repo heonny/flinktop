@@ -1,14 +1,19 @@
 # flinktop
 
+[한국어](README.ko.md)
+
 Terminal UI monitor for Apache Flink clusters.
 
 ![Jobs view: running, canceled, failed and finished jobs](docs/img/jobs.png)
 
 Built for on-site maintenance where the JobManager web port is not reachable from your laptop:
 SSH into a cluster node and run `flinktop` there. It reads the same REST API the Flink Web
-Dashboard uses, ships as a single binary, and only reads (it never changes cluster state).
+Dashboard uses, ships as a single binary, and only reads, so it never changes cluster state.
 
 Supports Flink 2.0 and later. Tested against 2.0.0, 2.2.1 and 2.3.1.
+
+What to look at when a job is slow, fails, or runs short of memory, and which Flink
+settings to change then, is in the [troubleshooting guide](GUIDE.md).
 
 ## Usage
 
