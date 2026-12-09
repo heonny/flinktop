@@ -28,6 +28,7 @@ flinktop --url http://jobmanager:8081 --interval 5
 | `Enter` / `l` / `→` | 선택한 job, 노드, log 파일 열기 |
 | `Tab` | Jobs와 Cluster 화면, job의 절, 노드의 탭 사이 전환 |
 | `1`부터 `4` | 번호로 job의 절이나 노드의 탭으로 바로 이동 |
+| `[` / `]` | vertex 표 아래 패널의 탭 전환 |
 | `PageUp` / `PageDown` | vertex나 exception 표 아래 패널 스크롤, 또는 텍스트 한 페이지 이동 |
 | `g` / `G` | log나 thread dump의 맨 위 또는 맨 끝으로 이동 |
 | `/`, `n` / `N` | log나 thread dump 검색. ASCII 영문자는 대소문자를 구분하지 않으며, 다음이나 이전 결과로 이동 |
@@ -40,6 +41,10 @@ flinktop --url http://jobmanager:8081 --interval 5
 보여 줍니다. vertex는 operator tree와 Web Dashboard의 vertex Detail 탭과 같은 항목을,
 체크포인트는 실패 메시지와 경로를 줄바꿈해서, exception은 stack trace와 함께 실패한 task들을
 보여 줍니다.
+
+vertex 패널에는 `[`와 `]`로 전환하는 탭이 더 있습니다. vertex의 subtask 목록, 같은 subtask를
+TaskManager별로 묶은 목록, subtask별 back pressure와 watermark, user accumulator, 그리고 각
+subtask가 거친 상태의 timeline입니다.
 
 ![실행 중인 job의 vertex와 선택한 vertex의 패널](docs/img/job-running.png)
 

@@ -41,7 +41,19 @@ job의 **Vertices** 절을 엽니다. 각 행은 job graph의 vertex 하나이�
 | BUSY는 높고 BP는 낮은 vertex가 있고, 그 앞 vertex들의 BP가 높음 | 그 vertex가 병목입니다. 쉬지 않고 일하고 있고, 앞단이 모두 그 vertex를 기다립니다. | 그 vertex의 병렬도를 높이거나 처리 비용을 줄입니다. |
 | source까지 BP가 높고 마지막 vertex의 BUSY가 높음 | sink가 병목입니다. 데이터베이스나 Kafka topic 같은 외부 시스템인 경우가 많습니다. | 외부 시스템부터 확인합니다. 외부 시스템이 쓰기를 더 받을 수 있을 때만 sink 병렬도를 높이는 효과가 있습니다. |
 | 모든 vertex의 BUSY와 BP가 낮은데 source의 OUT/s가 기대보다 낮음 | job이 한계가 아닙니다. source에 읽을 데이터가 없거나 느리게 읽고 있습니다. | source를 확인합니다. Kafka partition 수와 lag, 또는 앞단 producer를 봅니다. source partition보다 병렬도가 크면 남는 subtask는 놀게 됩니다. |
-| BUSY는 높은데 IN/s가 비슷한 vertex들보다 작음 | 데이터 쏠림일 가능성이 큽니다. BUSY는 가장 나쁜 subtask를 보여 주므로, 뜨거운 key 하나가 subtask 하나를 100%로 묶고 나머지는 놀 수 있습니다. | 병렬도를 높여도 쏠림은 풀리지 않습니다. `curl http://localhost:8081/jobs/<jid>/vertices/<vid>/backpressure`로 subtask별 `busyRatio`를 확인하고, job에서 key 분포를 고칩니다. |
+| BUSY는 높은데 IN/s가 비슷한 vertex들보다 작음 | 데이터 쏠림일 가능성이 큽니다. BUSY는 가장 나쁜 subtask를 보여 주므로, 뜨거운 key 하나가 subtask 하나를 100%로 묶고 나머지는 놀 수 있습니다. | 병렬도를 높여도 쏠림은 풀리지 않습니다. 패널이 **BackPressure**를 보여 줄 때까지 `]`를 눌러 subtask별 BUSY를 확인하고, job에서 key 분포를 고칩니다. |
+
+subtask 단위의 질문은 vertex 표 아래 패널이 답합니다. `[`와 `]`로 선택한 vertex의 탭을
+전환합니다.
+
+| 탭 | 답하는 질문 |
+|---|---|
+| SubTasks | 어느 subtask가 레코드와 바이트를 얼마나 처리했고, 어느 host에서 몇 번째 attempt로 도는가. attempt 번호는 `Source (1/2)#0`의 `#0`처럼 Flink task 이름에 나오는 번호입니다. |
+| TaskManagers | 어느 TaskManager가 이 vertex의 subtask를 몇 개 실행하는가. 트래픽은 합계입니다. TASKMANAGER 열은 Cluster 화면에 나오는 id이고, 거기서 log를 엽니다. |
+| BackPressure | 어느 subtask가 뜨거운가. subtask별 back pressure, idle, busy 비율과 Flink가 매긴 등급입니다. 실행 중이 아닌 vertex는 Flink에 표본이 없습니다. |
+| Watermarks | event time이 전진하는가. watermark가 가장 낮은 subtask, 또는 다른 subtask에는 있는데 아직 받지 못한 subtask에 표시가 붙습니다. 이 subtask가 이 vertex를 읽는 쪽의 event time을 붙잡습니다. source는 입력 watermark가 없어 탭이 비어 있습니다. |
+| Accumulators | vertex 전체와 subtask별 user accumulator입니다. |
+| Timeline | 각 subtask가 언제 어느 상태에 들어갔는지를 막대로, CREATED부터 RUNNING까지 걸린 시간을 숫자로 보여 줍니다. |
 
 병렬도를 높이기 전에 flinktop에 나오는 두 가지 한계를 확인하세요.
 
@@ -179,7 +191,5 @@ flinktop에서도 log를 보려면 Flink의 log4j가 log 디렉터리의 파일�
 
 | 질문 | 지금 볼 곳 |
 |---|---|
-| 어느 subtask가 뜨겁고, 어느 TaskManager에 있는가 | `/jobs/<jid>/vertices/<vid>/backpressure`, `/jobs/<jid>/vertices/<vid>/subtasks/metrics` |
-| event time job이 결과를 내지 않을 때 subtask별 watermark | `/jobs/<jid>/vertices/<vid>/watermarks` |
 | garbage collection 횟수와 시간 | `/taskmanagers/<id>` |
 | 클러스터에 실제로 적용된 설정 | `/jobmanager/config` |

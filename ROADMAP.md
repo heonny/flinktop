@@ -38,20 +38,25 @@ range requests, so flinktop reads it to the end and keeps the last 16 MB. When F
 in containers and logs to the console, the log list is empty and `/log` answers 404 or
 500, as on 2.2.1; the view says so and points to `docker logs` or `kubectl logs`.
 
-## M2: vertex drill-down
+## M2: vertex drill-down, done
 
-The vertex table stays as it is. The panel under it gets tabs, switched with `[` and `]`,
-holding what the Web Dashboard shows under a vertex; `Detail` is today's panel.
+The vertex table stays as it is. The panel under it has tabs, switched with `[` and `]`,
+holding what the Web Dashboard shows under a vertex. Checked against Flink 2.0.0 and 2.3.1.
 
 | Panel tab | REST | Notes |
 |---|---|---|
 | Detail | `/jobs/:jid` | done in v0.1.0 |
-| SubTasks | `/jobs/:jid/vertices/:vid`, `.../subtasks/:n/attempts/:a` | status, host, records and bytes, attempts |
+| SubTasks | `/jobs/:jid/vertices/:vid` | status, host, records and bytes, current attempt number |
 | TaskManagers | `/jobs/:jid/vertices/:vid/taskmanagers` | the vertex's subtasks grouped by TaskManager |
 | BackPressure | `/jobs/:jid/vertices/:vid/backpressure` | level and ratios per subtask |
-| Watermarks | `/jobs/:jid/vertices/:vid/watermarks` | per subtask; flag the ones holding the job back |
+| Watermarks | `/jobs/:jid/vertices/:vid/watermarks` | per subtask; the ones holding event time back are marked |
 | Accumulators | `/jobs/:jid/vertices/:vid/accumulators`, `.../subtasks/accumulators` | |
-| Timeline | `/jobs/:jid/vertices/:vid/subtasktimes` | an ASCII bar per subtask, the vertex part of Job › Timeline |
+| Timeline | `/jobs/:jid/vertices/:vid/subtasktimes` | a bar per subtask, the vertex part of Job › Timeline |
+
+Left for later: earlier attempts of a subtask, from `.../subtasks/:n/attempts/:a`. The
+panel's rows cannot be selected yet, so there is nowhere to open one from. On 2.3.1 the
+back pressure endpoint answers 500 for a failed vertex whose subtasks never ran; the tab
+shows that error as it is.
 
 ## M3: checkpoint and job details
 

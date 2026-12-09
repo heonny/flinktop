@@ -1,6 +1,8 @@
 mod nodes;
+mod vertex;
 
 pub use nodes::{LogFile, Node, NodeContent, NodeTab};
+pub use vertex::{LoadedPanel, PanelData, PanelWatch, SubtaskTimes, SubtaskWatermark, VertexTab};
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -348,7 +350,8 @@ const JVM_METRICS_QUERY: &str = "get=Status.JVM.CPU.Load,Status.JVM.Memory.Heap.
 Status.JVM.Memory.Heap.Max,Status.Flink.Memory.Managed.Used";
 
 /// Flink reports single-instance metric values as strings.
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
+#[serde(default)]
 struct Metric {
     id: String,
     value: String,
@@ -429,7 +432,9 @@ pub enum Focus {
     /// Nothing beyond the overviews.
     Overview,
     Cluster,
-    Job(Watch),
+    /// The job's open section and, under the vertex table, the panel tab that needs
+    /// data of its own.
+    Job(Watch, Option<PanelWatch>),
 }
 
 /// Which job the poller loads in detail, and which part of it.
@@ -465,13 +470,14 @@ pub struct LoadedJob {
 }
 
 /// What the open section needs beyond the job detail. Vertex load lives on the
-/// vertices themselves, so that section carries nothing extra.
+/// vertices themselves, so that section carries only the panel's data, when its tab
+/// needs any.
 #[expect(
     clippy::large_enum_variant,
     reason = "one value per refresh, so boxing would only add indirection"
 )]
 pub enum SectionData {
-    Vertices,
+    Vertices(Option<LoadedPanel>),
     Checkpoints(Result<Checkpoints, String>),
     Exceptions(Result<Exceptions, String>),
 }
@@ -498,7 +504,7 @@ impl Client {
         let mut jobs = self.get::<JobsOverview>("/jobs/overview")?.jobs;
         sort_jobs(&mut jobs);
         let watched = match focus {
-            Focus::Job(watch) => Some(self.watched_job(watch)),
+            Focus::Job(watch, panel) => Some(self.watched_job(watch, panel.as_ref())),
             _ => None,
         };
         let nodes = (focus == &Focus::Cluster).then(|| {
@@ -536,14 +542,20 @@ impl Client {
         Ok(taskmanagers)
     }
 
-    fn watched_job(&self, watch: &Watch) -> WatchedJob {
+    fn watched_job(&self, watch: &Watch, panel: Option<&PanelWatch>) -> WatchedJob {
         let to_message = |e: anyhow::Error| format!("{e:#}");
         let with_load = watch.section == JobSection::Vertices;
         // Section data is fetched only after the detail succeeded: during an outage it
         // would add one more timeout before the screen can show the error.
         let loaded = self.job_detail(&watch.jid, with_load).map(|detail| {
             let section = match watch.section {
-                JobSection::Vertices => SectionData::Vertices,
+                JobSection::Vertices => SectionData::Vertices(panel.and_then(|panel| {
+                    let data = self.vertex_panel(&watch.jid, panel)?.map_err(to_message);
+                    Some(LoadedPanel {
+                        watch: panel.clone(),
+                        data,
+                    })
+                })),
                 JobSection::Checkpoints => {
                     SectionData::Checkpoints(self.checkpoints(&watch.jid).map_err(to_message))
                 }

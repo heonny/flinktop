@@ -1,14 +1,17 @@
+use std::collections::BTreeMap;
+
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Stylize;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph};
+use ratatui::widgets::{Block, Paragraph, Wrap};
 
 use super::{
-    MUTED, backpressure_style, busy_style, clamp_scroll, ellipsize, format_ago, format_bytes,
-    format_count, format_duration, format_rate, ratio_span, state_style, vertex_label,
+    MUTED, backpressure_style, busy_style, clamp_scroll, drilldown, ellipsize, format_ago,
+    format_bytes, format_count, format_duration, format_rate, ratio_span, state_style,
+    vertex_label,
 };
-use crate::api::{JobDetail, Vertex};
+use crate::api::{JobDetail, LoadedPanel, Vertex, VertexTab};
 
 /// The tallest of the three columns, measured on the lines actually built so a field
 /// added later is scrolled to rather than clipped.
@@ -21,33 +24,77 @@ fn content_rows(detail: &JobDetail, vertex: &Vertex) -> u16 {
     u16::try_from(rows).unwrap_or(u16::MAX)
 }
 
-/// Height that shows the whole panel for `vertex` without scrolling.
+/// Height that shows the whole Detail tab for `vertex` without scrolling.
 pub fn panel_height(detail: &JobDetail, vertex: Option<&Vertex>) -> u16 {
     vertex
         .map_or(0, |v| content_rows(detail, v))
         .saturating_add(2)
 }
 
-/// The selected vertex as the Web Dashboard's vertex Detail tab shows it: operator tree
-/// and two columns of fields, side by side so the table above keeps its height. Lines are
-/// not wrapped; tree lines end in "…" when cut. Rows that do not fit scroll together.
+/// The panel under the vertex table: the selected vertex in the tab chosen with `[` and
+/// `]`. `panel` is what the poller loaded for a tab other than Detail.
 pub fn render_panel(
     frame: &mut Frame,
     area: Rect,
     detail: &JobDetail,
     vertex: Option<&Vertex>,
+    tab: VertexTab,
+    panel: Option<&LoadedPanel>,
     scroll: &mut u16,
 ) {
     let Some(vertex) = vertex else {
         frame.render_widget(Block::bordered(), area);
         return;
     };
-    let rows = content_rows(detail, vertex);
-    let mut title = format!(" #{} ", vertex_label(detail, &vertex.id));
-    if let Some(range) = clamp_scroll(scroll, rows, area.height.saturating_sub(2)) {
-        title.push_str(&range);
+    let block = Block::bordered().title(tab_bar(detail, vertex, tab));
+    if tab == VertexTab::Detail {
+        render_detail(frame, area, block, detail, vertex, scroll);
+        return;
     }
-    let block = Block::bordered().title(title);
+    // The snapshot still carries the previous vertex or tab until the poller catches up.
+    let loaded = panel.filter(|panel| panel.watch.tab == tab && panel.watch.vertex_id == vertex.id);
+    match loaded.map(|panel| &panel.data) {
+        None => frame.render_widget(Paragraph::new("Loading...").block(block), area),
+        Some(Err(error)) => {
+            let text = format!("Could not load {}: {error}", tab.title()).red();
+            let message = Paragraph::new(text).wrap(Wrap { trim: true });
+            frame.render_widget(message.block(block), area);
+        }
+        Some(Ok(data)) => drilldown::render(frame, area, block, data, scroll),
+    }
+}
+
+fn tab_bar<'a>(detail: &JobDetail, vertex: &Vertex, selected: VertexTab) -> Line<'a> {
+    let mut spans = vec![Span::raw(format!(
+        " #{} ",
+        vertex_label(detail, &vertex.id)
+    ))];
+    for tab in VertexTab::ALL {
+        spans.push(if tab == selected {
+            tab.title().reversed()
+        } else {
+            tab.title().fg(MUTED)
+        });
+        spans.push(Span::raw(" "));
+    }
+    Line::from(spans)
+}
+
+/// The selected vertex as the Web Dashboard's vertex Detail tab shows it: operator tree
+/// and two columns of fields, side by side so the table above keeps its height. Lines are
+/// not wrapped; tree lines end in "…" when cut. Rows that do not fit scroll together.
+fn render_detail(
+    frame: &mut Frame,
+    area: Rect,
+    mut block: Block,
+    detail: &JobDetail,
+    vertex: &Vertex,
+    scroll: &mut u16,
+) {
+    let rows = content_rows(detail, vertex);
+    if let Some(range) = clamp_scroll(scroll, rows, area.height.saturating_sub(2)) {
+        block = block.title_bottom(Line::from(format!(" {range}")).right_aligned());
+    }
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -87,9 +134,8 @@ fn inputs_text(detail: &JobDetail, vertex: &Vertex) -> String {
     }
 }
 
-fn tasks_text(vertex: &Vertex) -> String {
-    let states: Vec<String> = vertex
-        .tasks
+pub fn tasks_text(counts: &BTreeMap<String, u32>) -> String {
+    let states: Vec<String> = counts
         .iter()
         .filter(|(_, count)| **count > 0)
         .map(|(state, count)| format!("{state} {count}"))
@@ -125,7 +171,7 @@ fn traffic_fields(vertex: &Vertex) -> Vec<Line<'_>> {
     let totals = &vertex.metrics;
     let load = vertex.load.as_ref();
     vec![
-        field("Tasks", tasks_text(vertex)),
+        field("Tasks", tasks_text(&vertex.tasks)),
         field("Records Sent", format_count(totals.write_records)),
         field("Records Received", format_count(totals.read_records)),
         field("Bytes Sent", format_bytes(totals.write_bytes)),

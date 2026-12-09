@@ -28,6 +28,7 @@ flinktop --url http://jobmanager:8081 --interval 5
 | `Enter` / `l` / `→` | Open the selected job, node or log file |
 | `Tab` | Switch between the Jobs and Cluster views, a job's sections, or a node's tabs |
 | `1` to `4` | Jump to a job's section or a node's tab by number |
+| `[` / `]` | Switch the tab of the panel under the vertex table |
 | `PageUp` / `PageDown` | Scroll the panel under the vertex or exception table, or a page of text |
 | `g` / `G` | Jump to the top or the end of a log or thread dump |
 | `/`, `n` / `N` | Search a log or thread dump, ignoring the case of ASCII letters, then go to the next or previous match |
@@ -40,6 +41,10 @@ Cells that do not fit end in `…`. In a job, the panel under each table shows t
 row in detail: for a vertex, its operator tree and the same fields as the Web Dashboard's
 vertex Detail tab; for a checkpoint, its failure message and path, wrapped; for an
 exception, its stack trace and the tasks that failed with it.
+
+The vertex panel has more tabs, switched with `[` and `]`: the vertex's subtasks, the same
+subtasks grouped by TaskManager, back pressure and watermark per subtask, user
+accumulators, and a timeline of the states each subtask went through.
 
 ![A running job's vertices, with the selected vertex in the panel](docs/img/job-running.png)
 

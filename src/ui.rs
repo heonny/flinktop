@@ -1,5 +1,6 @@
 mod checkpoints;
 mod cluster;
+mod drilldown;
 mod exceptions;
 mod node;
 mod vertex;
@@ -12,7 +13,10 @@ use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Row, Table, TableState, Tabs, Wrap};
 
-use crate::api::{ClusterOverview, Job, JobDetail, JobSection, SectionData, Watch, WatchedJob};
+use crate::api::{
+    ClusterOverview, Job, JobDetail, JobSection, LoadedPanel, SectionData, VertexTab, Watch,
+    WatchedJob,
+};
 use crate::node::NodeBody;
 use crate::{App, View, watched_for};
 use unicode_width::UnicodeWidthChar;
@@ -60,6 +64,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 frame,
                 body,
                 watched,
+                app.vertex_tab,
                 &mut app.detail_table,
                 &mut app.panel_scroll,
             ),
@@ -93,6 +98,7 @@ fn render_job_detail(
     frame: &mut Frame,
     area: Rect,
     watched: &WatchedJob,
+    vertex_tab: VertexTab,
     selection: &mut TableState,
     panel_scroll: &mut u16,
 ) {
@@ -124,7 +130,7 @@ fn render_job_detail(
     );
 
     let tab_index = match loaded.section {
-        SectionData::Vertices => 0,
+        SectionData::Vertices(_) => 0,
         SectionData::Checkpoints(_) => 1,
         SectionData::Exceptions(_) => 2,
     };
@@ -136,7 +142,10 @@ fn render_job_detail(
     );
 
     match &loaded.section {
-        SectionData::Vertices => render_vertices(frame, content, detail, selection, panel_scroll),
+        SectionData::Vertices(panel) => {
+            let panel = (vertex_tab, panel.as_ref());
+            render_vertices(frame, content, detail, panel, selection, panel_scroll);
+        }
         SectionData::Checkpoints(Ok(checkpoints)) => {
             checkpoints::render(frame, content, checkpoints, selection)
         }
@@ -155,11 +164,13 @@ fn render_job_detail(
 }
 
 /// Table rows are cut to one line; the panel under the table shows the selected vertex
-/// in detail: its operator tree in place of the chained name, and every input.
+/// in detail: its operator tree in place of the chained name, and every input. Its
+/// other tabs show what the poller loads for that vertex.
 fn render_vertices(
     frame: &mut Frame,
     area: Rect,
     detail: &JobDetail,
+    (tab, panel): (VertexTab, Option<&LoadedPanel>),
     selection: &mut TableState,
     panel_scroll: &mut u16,
 ) {
@@ -167,12 +178,25 @@ fn render_vertices(
         .selected()
         .and_then(|row| detail.vertices.get(row));
     // At most half the area, so a tall operator tree cannot squeeze the table away.
-    let panel_height = vertex::panel_height(detail, selected).min(area.height / 2);
-    let [table_area, panel] =
+    let half = area.height / 2;
+    let panel_height = match tab {
+        VertexTab::Detail => vertex::panel_height(detail, selected).min(half),
+        // Fixed, so the table keeps its height while a tab's rows load.
+        _ => half,
+    };
+    let [table_area, panel_area] =
         Layout::vertical([Constraint::Fill(1), Constraint::Length(panel_height)]).areas(area);
     let table = vertices_table(detail, table_area);
     frame.render_stateful_widget(table, table_area, selection);
-    vertex::render_panel(frame, panel, detail, selected, panel_scroll);
+    vertex::render_panel(
+        frame,
+        panel_area,
+        detail,
+        selected,
+        tab,
+        panel,
+        panel_scroll,
+    );
 }
 
 fn vertex_label(detail: &JobDetail, vertex_id: &str) -> String {
@@ -408,6 +432,10 @@ fn status_line(app: &App) -> Line<'_> {
             section: JobSection::Checkpoints,
             ..
         }) => " esc back  tab section  j/k move  q quit  r refresh ",
+        View::JobDetail(Watch {
+            section: JobSection::Vertices,
+            ..
+        }) => " esc back  tab section  j/k move  [ ] panel tab  pgup/pgdn panel  q quit  r refresh ",
         View::JobDetail(_) => {
             " esc back  tab section  j/k move  pgup/pgdn panel  q quit  r refresh "
         }

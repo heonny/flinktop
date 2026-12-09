@@ -13,8 +13,8 @@ use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers
 use ratatui::widgets::TableState;
 
 use api::{
-    CheckpointEntry, Client, ExceptionEntry, Focus, Job, JobSection, Node, SectionData, Snapshot,
-    Vertex, Watch, WatchedJob,
+    CheckpointEntry, Client, ExceptionEntry, Focus, Job, JobSection, Node, PanelWatch, SectionData,
+    Snapshot, Vertex, VertexTab, Watch, WatchedJob,
 };
 use node::{FetchRequest, Fetched, KeyOutcome, NodeView};
 
@@ -62,8 +62,10 @@ pub struct App {
     /// Selection in whichever table the open detail section shows.
     pub detail_table: TableState,
     /// First visible line of the panel under the vertex table; back to the top whenever
-    /// the panel starts showing another vertex.
+    /// a key moves the panel to another vertex or tab.
     pub panel_scroll: u16,
+    /// Tab of the panel under the vertex table; kept across jobs and sections.
+    pub vertex_tab: VertexTab,
 }
 
 /// The latest snapshot can still carry the previously watched job or section until the
@@ -96,20 +98,37 @@ impl App {
         }
     }
 
-    fn open(&mut self, watch: Watch) -> PollerCommand {
+    fn open(&mut self, watch: Watch) {
         self.detail_table.select(Some(0));
         self.panel_scroll = 0;
-        self.show(View::JobDetail(watch))
+        self.view = View::JobDetail(watch);
     }
 
-    fn show(&mut self, view: View) -> PollerCommand {
-        let focus = match &view {
+    /// What the poller should load for the current view and selection.
+    fn focus(&self) -> Focus {
+        match &self.view {
             View::Jobs | View::Node(_) => Focus::Overview,
             View::Cluster => Focus::Cluster,
-            View::JobDetail(watch) => Focus::Job(watch.clone()),
-        };
-        self.view = view;
-        PollerCommand::Focus(focus)
+            View::JobDetail(watch) => Focus::Job(watch.clone(), self.panel_watch()),
+        }
+    }
+
+    /// The selected vertex is known only once the job has loaded, so this stays `None`
+    /// until a snapshot carries the open job's vertices.
+    fn panel_watch(&self) -> Option<PanelWatch> {
+        if self.vertex_tab == VertexTab::Detail {
+            return None;
+        }
+        let watched = watched_for(&self.view, self.snapshot.as_ref())?;
+        if watched.watch.section != JobSection::Vertices {
+            return None;
+        }
+        let vertices = &watched.loaded.as_ref().ok()?.detail.vertices;
+        let vertex = vertices.get(self.detail_table.selected()?)?;
+        Some(PanelWatch {
+            vertex_id: vertex.id.clone(),
+            tab: self.vertex_tab,
+        })
     }
 
     fn apply(&mut self, result: PollResult) {
@@ -251,6 +270,7 @@ fn main() -> anyhow::Result<()> {
         cluster_table: TableState::default(),
         detail_table: TableState::default(),
         panel_scroll: 0,
+        vertex_tab: VertexTab::Detail,
     };
 
     let mut terminal = ratatui::init();
@@ -312,9 +332,18 @@ fn run(
         fetched,
         fetches,
     } = channels;
+    // What the poller was last told to load; it starts on the overview by itself.
+    let mut focus = Focus::Overview;
     loop {
         while let Ok(result) = results.try_recv() {
             app.apply(result);
+        }
+        // Derived here and not where views change: a refresh can move the selection to
+        // another vertex, and the first snapshot of a job is what names its vertices.
+        let wanted = app.focus();
+        if wanted != focus {
+            let _ = commands.send(PollerCommand::Focus(wanted.clone()));
+            focus = wanted;
         }
         // Drained in every view: a result that lands after its node view closed is
         // dropped instead of waiting in the channel for the next node view.
@@ -344,20 +373,21 @@ fn run(
             return Ok(());
         }
         if let View::Node(view) = &mut app.view {
-            let command = match view.handle_key(key, fetches) {
-                KeyOutcome::Handled => None,
-                KeyOutcome::Refresh => Some(PollerCommand::RefreshNow),
-                KeyOutcome::Back => Some(app.show(View::Cluster)),
-            };
-            if let Some(command) = command {
-                let _ = commands.send(command);
+            match view.handle_key(key, fetches) {
+                KeyOutcome::Handled => {}
+                KeyOutcome::Refresh => {
+                    let _ = commands.send(PollerCommand::RefreshNow);
+                }
+                KeyOutcome::Back => app.view = View::Cluster,
             }
             continue;
         }
-        let command = match (&app.view, key.code) {
-            (_, KeyCode::Char('r')) => Some(PollerCommand::RefreshNow),
+        match (&app.view, key.code) {
+            (_, KeyCode::Char('r')) => {
+                let _ = commands.send(PollerCommand::RefreshNow);
+            }
             (View::Jobs, KeyCode::Esc) => return Ok(()),
-            (View::Jobs, KeyCode::Tab) => Some(app.show(View::Cluster)),
+            (View::Jobs, KeyCode::Tab) => app.view = View::Cluster,
             (
                 View::Cluster,
                 KeyCode::Tab
@@ -365,54 +395,53 @@ fn run(
                 | KeyCode::Backspace
                 | KeyCode::Left
                 | KeyCode::Char('h'),
-            ) => Some(app.show(View::Jobs)),
-            (View::Cluster, KeyCode::Down | KeyCode::Char('j')) => {
-                app.cluster_table.select_next();
-                None
-            }
+            ) => app.view = View::Jobs,
+            (View::Cluster, KeyCode::Down | KeyCode::Char('j')) => app.cluster_table.select_next(),
             (View::Cluster, KeyCode::Up | KeyCode::Char('k')) => {
                 app.cluster_table.select_previous();
-                None
             }
-            (View::Cluster, KeyCode::Enter | KeyCode::Right | KeyCode::Char('l')) => app
-                .selected_node()
-                .map(|node| app.show(View::Node(Box::new(NodeView::open(node, fetches))))),
-            (View::Jobs, KeyCode::Down | KeyCode::Char('j')) => {
-                app.table.select_next();
-                None
+            (View::Cluster, KeyCode::Enter | KeyCode::Right | KeyCode::Char('l')) => {
+                if let Some(node) = app.selected_node() {
+                    app.view = View::Node(Box::new(NodeView::open(node, fetches)));
+                }
             }
-            (View::Jobs, KeyCode::Up | KeyCode::Char('k')) => {
-                app.table.select_previous();
-                None
+            (View::Jobs, KeyCode::Down | KeyCode::Char('j')) => app.table.select_next(),
+            (View::Jobs, KeyCode::Up | KeyCode::Char('k')) => app.table.select_previous(),
+            (View::Jobs, KeyCode::Enter | KeyCode::Right | KeyCode::Char('l')) => {
+                if let Some(jid) = app.selected_job().map(|job| job.jid.clone()) {
+                    app.open(Watch {
+                        jid,
+                        section: JobSection::Vertices,
+                    });
+                }
             }
-            (View::Jobs, KeyCode::Enter | KeyCode::Right | KeyCode::Char('l')) => app
-                .selected_job()
-                .map(|job| Watch {
-                    jid: job.jid.clone(),
-                    section: JobSection::Vertices,
-                })
-                .map(|watch| app.open(watch)),
             (
                 View::JobDetail(_),
                 KeyCode::Esc | KeyCode::Backspace | KeyCode::Left | KeyCode::Char('h'),
-            ) => Some(app.show(View::Jobs)),
+            ) => app.view = View::Jobs,
             (View::JobDetail(_), KeyCode::Down | KeyCode::Char('j')) => {
                 app.detail_table.select_next();
                 app.panel_scroll = 0;
-                None
             }
             (View::JobDetail(_), KeyCode::Up | KeyCode::Char('k')) => {
                 app.detail_table.select_previous();
                 app.panel_scroll = 0;
-                None
             }
             (View::JobDetail(_), KeyCode::PageDown) => {
                 app.panel_scroll = app.panel_scroll.saturating_add(PANEL_SCROLL_STEP);
-                None
             }
             (View::JobDetail(_), KeyCode::PageUp) => {
                 app.panel_scroll = app.panel_scroll.saturating_sub(PANEL_SCROLL_STEP);
-                None
+            }
+            (
+                View::JobDetail(Watch {
+                    section: JobSection::Vertices,
+                    ..
+                }),
+                KeyCode::Char(bracket @ ('[' | ']')),
+            ) => {
+                app.vertex_tab = app.vertex_tab.step(bracket == ']');
+                app.panel_scroll = 0;
             }
             (
                 View::JobDetail(watch),
@@ -426,17 +455,12 @@ fn run(
                     (_, JobSection::Checkpoints) => JobSection::Exceptions,
                     (_, JobSection::Exceptions) => JobSection::Vertices,
                 };
-                (section != watch.section)
-                    .then(|| Watch {
-                        jid: watch.jid.clone(),
-                        section,
-                    })
-                    .map(|watch| app.open(watch))
+                if section != watch.section {
+                    let jid = watch.jid.clone();
+                    app.open(Watch { jid, section });
+                }
             }
-            _ => None,
-        };
-        if let Some(command) = command {
-            let _ = commands.send(command);
+            _ => {}
         }
     }
 }
