@@ -284,6 +284,91 @@ pub struct RestoredCheckpoint {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
+struct TaskManagers {
+    taskmanagers: Vec<TaskManager>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TaskManager {
+    pub id: String,
+    pub path: String,
+    pub data_port: i64,
+    /// Despite the name, the epoch millis of the last heartbeat; the Web Dashboard
+    /// formats it as a date.
+    #[serde(rename = "timeSinceLastHeartbeat")]
+    pub last_heartbeat: i64,
+    pub slots_number: i64,
+    pub free_slots: i64,
+    pub hardware: Hardware,
+    pub memory_configuration: MemoryConfiguration,
+    #[serde(skip)]
+    pub load: Option<TaskManagerLoad>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Hardware {
+    pub cpu_cores: i64,
+    pub physical_memory: i64,
+    /// The JVM's maximum heap, which the Web Dashboard labels "JVM Heap Size".
+    pub free_memory: i64,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MemoryConfiguration {
+    pub framework_heap: i64,
+    pub task_heap: i64,
+    pub framework_off_heap: i64,
+    pub task_off_heap: i64,
+    pub network_memory: i64,
+    pub managed_memory: i64,
+    pub jvm_metaspace: i64,
+    pub jvm_overhead: i64,
+    pub total_process_memory: i64,
+}
+
+#[derive(Debug, Default)]
+pub struct TaskManagerLoad {
+    /// Share of the host's CPU the JVM uses, 0 to 1.
+    pub cpu_load: Option<f64>,
+    pub heap_used: Option<i64>,
+    pub managed_used: Option<i64>,
+}
+
+const TASK_MANAGER_METRICS_QUERY: &str =
+    "get=Status.JVM.CPU.Load,Status.JVM.Memory.Heap.Used,Status.Flink.Memory.Managed.Used";
+
+/// Flink reports single-instance metric values as strings.
+#[derive(Deserialize)]
+struct Metric {
+    id: String,
+    value: String,
+}
+
+impl From<Vec<Metric>> for TaskManagerLoad {
+    fn from(metrics: Vec<Metric>) -> Self {
+        let find = |id: &str| {
+            metrics
+                .iter()
+                .find(|m| m.id == id)
+                .map(|m| m.value.as_str())
+        };
+        let bytes = |id: &str| find(id).and_then(|v| v.parse::<i64>().ok());
+        Self {
+            // The JVM reports -1 or NaN while it cannot measure the load yet.
+            cpu_load: find("Status.JVM.CPU.Load")
+                .and_then(|v| v.parse().ok())
+                .filter(|load| (0.0..=1.0).contains(load)),
+            heap_used: bytes("Status.JVM.Memory.Heap.Used"),
+            managed_used: bytes("Status.Flink.Memory.Managed.Used"),
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
 pub struct Exceptions {
     #[serde(rename = "exceptionHistory")]
     pub history: ExceptionHistory,
@@ -330,6 +415,14 @@ pub enum JobSection {
     Exceptions,
 }
 
+/// What the poller loads beyond the cluster and job overviews: the data of the open view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Focus {
+    Jobs,
+    TaskManagers,
+    Job(Watch),
+}
+
 /// Which job the poller loads in detail, and which part of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Watch {
@@ -341,6 +434,7 @@ pub struct Snapshot {
     pub cluster: ClusterOverview,
     pub jobs: Vec<Job>,
     pub watched: Option<WatchedJob>,
+    pub taskmanagers: Option<Result<Vec<TaskManager>, String>>,
 }
 
 /// Kept apart from the overview so a job that vanishes (404) or fails to load does not
@@ -384,16 +478,41 @@ impl Client {
         }
     }
 
-    pub fn snapshot(&self, watch: Option<&Watch>) -> anyhow::Result<Snapshot> {
+    pub fn snapshot(&self, focus: &Focus) -> anyhow::Result<Snapshot> {
         let cluster = self.get("/overview")?;
         let mut jobs = self.get::<JobsOverview>("/jobs/overview")?.jobs;
         sort_jobs(&mut jobs);
-        let watched = watch.map(|watch| self.watched_job(watch));
+        let watched = match focus {
+            Focus::Job(watch) => Some(self.watched_job(watch)),
+            _ => None,
+        };
+        let taskmanagers = (focus == &Focus::TaskManagers)
+            .then(|| self.taskmanagers().map_err(|e| format!("{e:#}")));
         Ok(Snapshot {
             cluster,
             jobs,
             watched,
+            taskmanagers,
         })
+    }
+
+    fn taskmanagers(&self) -> anyhow::Result<Vec<TaskManager>> {
+        let mut taskmanagers = self.get::<TaskManagers>("/taskmanagers")?.taskmanagers;
+        taskmanagers.sort_by(|a, b| a.id.cmp(&b.id));
+        for tm in &mut taskmanagers {
+            let path = format!(
+                "/taskmanagers/{}/metrics?{TASK_MANAGER_METRICS_QUERY}",
+                tm.id
+            );
+            match self.get::<Vec<Metric>>(&path) {
+                Ok(metrics) => tm.load = Some(TaskManagerLoad::from(metrics)),
+                Err(e) if is_bad_response(&e) => {}
+                // A transport failure would repeat for every TaskManager, one timeout
+                // each, so stop and show the list already fetched without the rest.
+                Err(_) => break,
+            }
+        }
+        Ok(taskmanagers)
     }
 
     fn watched_job(&self, watch: &Watch) -> WatchedJob {
@@ -614,5 +733,33 @@ mod tests {
         );
         assert_eq!(global.task_name, None);
         assert_eq!(global.summary(), "org.apache.flink.util.FlinkException");
+    }
+
+    #[test]
+    fn parses_taskmanagers_and_their_string_metrics() {
+        let body = r#"{"taskmanagers":[{"id":"tm:1","path":"pekko.tcp://flink@tm:1/user/rpc/taskmanager_0",
+            "dataPort":43389,"timeSinceLastHeartbeat":1796799211941,"slotsNumber":48,"freeSlots":2,
+            "hardware":{"cpuCores":32,"physicalMemory":132068651008,"freeMemory":5234491392},
+            "memoryConfiguration":{"taskHeap":5100273552,"totalProcessMemory":17179869184}}]}"#;
+        let metrics = r#"[{"id":"Status.JVM.CPU.Load","value":"0.0159"},
+            {"id":"Status.JVM.Memory.Heap.Used","value":"2687159808"}]"#;
+
+        let tm = &serde_json::from_str::<TaskManagers>(body)
+            .unwrap()
+            .taskmanagers[0];
+        let load = TaskManagerLoad::from(serde_json::from_str::<Vec<Metric>>(metrics).unwrap());
+
+        assert_eq!(tm.last_heartbeat, 1796799211941);
+        assert_eq!(tm.slots_number - tm.free_slots, 46);
+        assert_eq!(tm.hardware.free_memory, 5234491392);
+        assert_eq!(tm.memory_configuration.total_process_memory, 17179869184);
+        assert_eq!(load.cpu_load, Some(0.0159));
+        assert_eq!(load.heap_used, Some(2687159808));
+        assert_eq!(load.managed_used, None);
+        let unmeasured = [Metric {
+            id: "Status.JVM.CPU.Load".to_owned(),
+            value: "-1.0".to_owned(),
+        }];
+        assert_eq!(TaskManagerLoad::from(Vec::from(unmeasured)).cpu_load, None);
     }
 }

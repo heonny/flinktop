@@ -1,5 +1,6 @@
 mod checkpoints;
 mod exceptions;
+mod taskmanagers;
 mod vertex;
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -26,8 +27,22 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     match (&app.view, &app.snapshot) {
         (_, None) => frame.render_widget(placeholder(app), body),
         (View::Jobs, Some(snapshot)) => {
-            let table = jobs_table(&snapshot.jobs, body);
-            frame.render_stateful_widget(table, body, &mut app.table);
+            let content = cluster_tabs(frame, body, 0);
+            let table = jobs_table(&snapshot.jobs, content);
+            frame.render_stateful_widget(table, content, &mut app.table);
+        }
+        (View::TaskManagers, Some(snapshot)) => {
+            let content = cluster_tabs(frame, body, 1);
+            match &snapshot.taskmanagers {
+                Some(Ok(list)) => {
+                    taskmanagers::render(frame, content, list, &mut app.taskmanager_table)
+                }
+                Some(Err(error)) => frame.render_widget(
+                    message(format!("Could not load TaskManagers: {error}").red()),
+                    content,
+                ),
+                None => frame.render_widget(message("Loading TaskManagers..."), content),
+            }
         }
         (View::JobDetail(watch), Some(snapshot)) => match watched_for(&app.view, Some(snapshot)) {
             Some(watched) => render_job_detail(
@@ -41,6 +56,19 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         },
     }
     frame.render_widget(status_line(app), status);
+}
+
+/// Tabs over the two cluster-wide views; returns the area left for the selected one.
+fn cluster_tabs(frame: &mut Frame, area: Rect, selected: usize) -> Rect {
+    let [tabs, content] =
+        Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
+    frame.render_widget(
+        Tabs::new([" Jobs ", " TaskManagers "])
+            .select(selected)
+            .highlight_style(Style::new().add_modifier(Modifier::REVERSED)),
+        tabs,
+    );
+    content
 }
 
 fn message<'a>(text: impl Into<Line<'a>>) -> Paragraph<'a> {
@@ -355,7 +383,8 @@ fn placeholder(app: &App) -> Paragraph<'_> {
 
 fn status_line(app: &App) -> Line<'_> {
     let keys = match app.view {
-        View::Jobs => " q quit  j/k move  enter open  r refresh ",
+        View::Jobs => " q quit  j/k move  enter open  tab taskmanagers  r refresh ",
+        View::TaskManagers => " esc back  tab jobs  j/k move  q quit  r refresh ",
         View::JobDetail(Watch {
             section: JobSection::Checkpoints,
             ..

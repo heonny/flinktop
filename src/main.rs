@@ -11,8 +11,8 @@ use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers
 use ratatui::widgets::TableState;
 
 use api::{
-    CheckpointEntry, Client, ExceptionEntry, Job, JobSection, SectionData, Snapshot, Vertex, Watch,
-    WatchedJob,
+    CheckpointEntry, Client, ExceptionEntry, Focus, Job, JobSection, SectionData, Snapshot, Vertex,
+    Watch, WatchedJob,
 };
 
 #[derive(Parser)]
@@ -33,11 +33,12 @@ const PANEL_SCROLL_STEP: u16 = 5;
 
 enum PollerCommand {
     RefreshNow,
-    Watch(Option<Watch>),
+    Focus(Focus),
 }
 
 pub enum View {
     Jobs,
+    TaskManagers,
     JobDetail(Watch),
 }
 
@@ -48,6 +49,7 @@ pub struct App {
     pub last_error: Option<String>,
     pub last_update: Option<Instant>,
     pub table: TableState,
+    pub taskmanager_table: TableState,
     /// Selection in whichever table the open detail section shows.
     pub detail_table: TableState,
     /// First visible line of the panel under the vertex table; back to the top whenever
@@ -73,10 +75,19 @@ impl App {
     }
 
     fn open(&mut self, watch: Watch) -> PollerCommand {
-        self.view = View::JobDetail(watch.clone());
         self.detail_table.select(Some(0));
         self.panel_scroll = 0;
-        PollerCommand::Watch(Some(watch))
+        self.show(View::JobDetail(watch))
+    }
+
+    fn show(&mut self, view: View) -> PollerCommand {
+        let focus = match &view {
+            View::Jobs => Focus::Jobs,
+            View::TaskManagers => Focus::TaskManagers,
+            View::JobDetail(watch) => Focus::Job(watch.clone()),
+        };
+        self.view = view;
+        PollerCommand::Focus(focus)
     }
 
     fn apply(&mut self, result: PollResult) {
@@ -88,6 +99,15 @@ impl App {
                         a.jid == b.jid
                     });
                 self.table.select(job_row);
+                if let Some(Ok(new)) = &snapshot.taskmanagers {
+                    let old = match self.snapshot.as_ref().and_then(|s| s.taskmanagers.as_ref()) {
+                        Some(Ok(old)) => &old[..],
+                        _ => &[],
+                    };
+                    let selected = self.taskmanager_table.selected();
+                    let row = follow_selection(selected, old, new, |a, b| a.id == b.id);
+                    self.taskmanager_table.select(row);
+                }
                 let detail_row = self.detail_selection_after(&snapshot);
                 self.detail_table.select(detail_row);
                 self.snapshot = Some(snapshot);
@@ -188,6 +208,7 @@ fn main() -> anyhow::Result<()> {
         last_error: None,
         last_update: None,
         table: TableState::default(),
+        taskmanager_table: TableState::default(),
         detail_table: TableState::default(),
         panel_scroll: 0,
     };
@@ -205,11 +226,9 @@ fn spawn_poller(
     let (result_tx, result_rx) = mpsc::channel();
     let (command_tx, command_rx) = mpsc::channel();
     thread::spawn(move || {
-        let mut watch: Option<Watch> = None;
+        let mut focus = Focus::Jobs;
         loop {
-            let result = client
-                .snapshot(watch.as_ref())
-                .map_err(|e| format!("{e:#}"));
+            let result = client.snapshot(&focus).map_err(|e| format!("{e:#}"));
             if result_tx.send(result).is_err() {
                 return;
             }
@@ -219,8 +238,8 @@ fn spawn_poller(
                 Err(RecvTimeoutError::Disconnected) => return,
             };
             for command in std::iter::once(first).chain(command_rx.try_iter()) {
-                if let PollerCommand::Watch(next) = command {
-                    watch = next;
+                if let PollerCommand::Focus(next) = command {
+                    focus = next;
                 }
             }
         }
@@ -257,6 +276,23 @@ fn run(
         let command = match (&app.view, key.code) {
             (_, KeyCode::Char('r')) => Some(PollerCommand::RefreshNow),
             (View::Jobs, KeyCode::Esc) => return Ok(()),
+            (View::Jobs, KeyCode::Tab) => Some(app.show(View::TaskManagers)),
+            (
+                View::TaskManagers,
+                KeyCode::Tab
+                | KeyCode::Esc
+                | KeyCode::Backspace
+                | KeyCode::Left
+                | KeyCode::Char('h'),
+            ) => Some(app.show(View::Jobs)),
+            (View::TaskManagers, KeyCode::Down | KeyCode::Char('j')) => {
+                app.taskmanager_table.select_next();
+                None
+            }
+            (View::TaskManagers, KeyCode::Up | KeyCode::Char('k')) => {
+                app.taskmanager_table.select_previous();
+                None
+            }
             (View::Jobs, KeyCode::Down | KeyCode::Char('j')) => {
                 app.table.select_next();
                 None
@@ -275,10 +311,7 @@ fn run(
             (
                 View::JobDetail(_),
                 KeyCode::Esc | KeyCode::Backspace | KeyCode::Left | KeyCode::Char('h'),
-            ) => {
-                app.view = View::Jobs;
-                Some(PollerCommand::Watch(None))
-            }
+            ) => Some(app.show(View::Jobs)),
             (View::JobDetail(_), KeyCode::Down | KeyCode::Char('j')) => {
                 app.detail_table.select_next();
                 app.panel_scroll = 0;
