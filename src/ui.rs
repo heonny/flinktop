@@ -1,4 +1,5 @@
 mod checkpoints;
+mod exceptions;
 mod vertex;
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -9,7 +10,7 @@ use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Row, Table, TableState, Tabs, Wrap};
 
-use crate::api::{ClusterOverview, Job, JobDetail, SectionData, WatchedJob};
+use crate::api::{ClusterOverview, Job, JobDetail, JobSection, SectionData, Watch, WatchedJob};
 use crate::{App, View, watched_for};
 use unicode_width::UnicodeWidthChar;
 
@@ -85,9 +86,10 @@ fn render_job_detail(
     let tab_index = match loaded.section {
         SectionData::Vertices => 0,
         SectionData::Checkpoints(_) => 1,
+        SectionData::Exceptions(_) => 2,
     };
     frame.render_widget(
-        Tabs::new([" 1 Vertices ", " 2 Checkpoints "])
+        Tabs::new([" 1 Vertices ", " 2 Checkpoints ", " 3 Exceptions "])
             .select(tab_index)
             .highlight_style(Style::new().add_modifier(Modifier::REVERSED)),
         tabs,
@@ -100,6 +102,13 @@ fn render_job_detail(
         }
         SectionData::Checkpoints(Err(error)) => frame.render_widget(
             message(format!("Could not load checkpoints: {error}").red()),
+            content,
+        ),
+        SectionData::Exceptions(Ok(exceptions)) => {
+            exceptions::render(frame, content, &exceptions.history, selection, panel_scroll)
+        }
+        SectionData::Exceptions(Err(error)) => frame.render_widget(
+            message(format!("Could not load exceptions: {error}").red()),
             content,
         ),
     }
@@ -179,6 +188,15 @@ fn vertices_table(detail: &JobDetail, area: Rect) -> Table<'_> {
         .header(Row::new(header).bold())
         .block(Block::bordered().title(format!(" Vertices ({}) ", detail.vertices.len())))
         .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED))
+}
+
+/// Clamps `scroll` so repeated PageDown presses cannot run past the end, and returns
+/// the title text saying which rows are on screen, or `None` when all of them fit.
+fn clamp_scroll(scroll: &mut u16, rows: u16, visible: u16) -> Option<String> {
+    let max_scroll = rows.saturating_sub(visible);
+    *scroll = (*scroll).min(max_scroll);
+    let last = (*scroll + visible).min(rows);
+    (max_scroll > 0).then(|| format!("lines {}-{last} of {rows}, PgUp/PgDn ", *scroll + 1))
 }
 
 fn ratio_span(ratio: Option<f64>, style: fn(f64) -> Style) -> Span<'static> {
@@ -338,6 +356,10 @@ fn placeholder(app: &App) -> Paragraph<'_> {
 fn status_line(app: &App) -> Line<'_> {
     let keys = match app.view {
         View::Jobs => " q quit  j/k move  enter open  r refresh ",
+        View::JobDetail(Watch {
+            section: JobSection::Checkpoints,
+            ..
+        }) => " esc back  tab section  j/k move  q quit  r refresh ",
         View::JobDetail(_) => {
             " esc back  tab section  j/k move  pgup/pgdn panel  q quit  r refresh "
         }

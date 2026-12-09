@@ -11,7 +11,8 @@ use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers
 use ratatui::widgets::TableState;
 
 use api::{
-    CheckpointEntry, Client, Job, JobSection, SectionData, Snapshot, Vertex, Watch, WatchedJob,
+    CheckpointEntry, Client, ExceptionEntry, Job, JobSection, SectionData, Snapshot, Vertex, Watch,
+    WatchedJob,
 };
 
 #[derive(Parser)]
@@ -108,6 +109,7 @@ impl App {
         let (old_rows, new_rows) = match new.watch.section {
             JobSection::Vertices => (vertex_ids(old), vertex_ids(Some(new))),
             JobSection::Checkpoints => (checkpoint_ids(old), checkpoint_ids(Some(new))),
+            JobSection::Exceptions => (exception_ids(old), exception_ids(Some(new))),
         };
         // A failed refresh carries no rows; keep the selection for when data returns.
         if new_rows.is_empty() {
@@ -139,6 +141,21 @@ fn checkpoint_ids(watched: Option<&WatchedJob>) -> Vec<String> {
         _ => &[],
     };
     history.iter().map(|entry| entry.id.to_string()).collect()
+}
+
+/// A failure has no id of its own; its time and task tell it apart from the others.
+fn exception_ids(watched: Option<&WatchedJob>) -> Vec<String> {
+    let entries: &[ExceptionEntry] = match watched.map(|w| &w.loaded) {
+        Some(Ok(loaded)) => match &loaded.section {
+            SectionData::Exceptions(Ok(exceptions)) => &exceptions.history.entries,
+            _ => &[],
+        },
+        _ => &[],
+    };
+    entries
+        .iter()
+        .map(|entry| format!("{} {:?}", entry.timestamp, entry.task_name))
+        .collect()
 }
 
 /// Rows move between refreshes (jobs re-sort, new checkpoints push older ones down), so
@@ -280,12 +297,17 @@ fn run(
                 app.panel_scroll = app.panel_scroll.saturating_sub(PANEL_SCROLL_STEP);
                 None
             }
-            (View::JobDetail(watch), KeyCode::Tab | KeyCode::Char('1') | KeyCode::Char('2')) => {
+            (
+                View::JobDetail(watch),
+                KeyCode::Tab | KeyCode::Char('1') | KeyCode::Char('2') | KeyCode::Char('3'),
+            ) => {
                 let section = match (key.code, watch.section) {
                     (KeyCode::Char('1'), _) => JobSection::Vertices,
                     (KeyCode::Char('2'), _) => JobSection::Checkpoints,
+                    (KeyCode::Char('3'), _) => JobSection::Exceptions,
                     (_, JobSection::Vertices) => JobSection::Checkpoints,
-                    (_, JobSection::Checkpoints) => JobSection::Vertices,
+                    (_, JobSection::Checkpoints) => JobSection::Exceptions,
+                    (_, JobSection::Exceptions) => JobSection::Vertices,
                 };
                 (section != watch.section)
                     .then(|| Watch {

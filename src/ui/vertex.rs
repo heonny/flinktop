@@ -5,8 +5,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 
 use super::{
-    backpressure_style, busy_style, ellipsize, format_ago, format_bytes, format_count,
-    format_duration, format_rate, ratio_span, state_style, vertex_label,
+    backpressure_style, busy_style, clamp_scroll, ellipsize, format_ago, format_bytes,
+    format_count, format_duration, format_rate, ratio_span, state_style, vertex_label,
 };
 use crate::api::{JobDetail, Vertex};
 
@@ -30,8 +30,7 @@ pub fn panel_height(detail: &JobDetail, vertex: Option<&Vertex>) -> u16 {
 
 /// The selected vertex as the Web Dashboard's vertex Detail tab shows it: operator tree
 /// and two columns of fields, side by side so the table above keeps its height. Lines are
-/// not wrapped; tree lines end in "…" when cut. Rows that do not fit scroll together, and
-/// `scroll` is clamped here so repeated PageDown presses cannot run past the end.
+/// not wrapped; tree lines end in "…" when cut. Rows that do not fit scroll together.
 pub fn render_panel(
     frame: &mut Frame,
     area: Rect,
@@ -44,17 +43,9 @@ pub fn render_panel(
         return;
     };
     let rows = content_rows(detail, vertex);
-    let visible = area.height.saturating_sub(2);
-    let max_scroll = rows.saturating_sub(visible);
-    *scroll = (*scroll).min(max_scroll);
-
     let mut title = format!(" #{} ", vertex_label(detail, &vertex.id));
-    if max_scroll > 0 {
-        let last = (*scroll + visible).min(rows);
-        title.push_str(&format!(
-            "lines {}-{last} of {rows}, PgUp/PgDn ",
-            *scroll + 1
-        ));
+    if let Some(range) = clamp_scroll(scroll, rows, area.height.saturating_sub(2)) {
+        title.push_str(&range);
     }
     let block = Block::bordered().title(title);
     let inner = block.inner(area);

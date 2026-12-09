@@ -282,10 +282,52 @@ pub struct RestoredCheckpoint {
     pub external_path: Option<String>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Exceptions {
+    #[serde(rename = "exceptionHistory")]
+    pub history: ExceptionHistory,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ExceptionHistory {
+    /// Newest first, as Flink returns them.
+    pub entries: Vec<ExceptionEntry>,
+    /// Flink keeps only the last `web.exception-history-size` failures.
+    pub truncated: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ExceptionEntry {
+    pub exception_name: String,
+    pub stacktrace: String,
+    pub timestamp: i64,
+    /// `None` for a failure of the whole job rather than of one task.
+    pub task_name: Option<String>,
+    pub endpoint: Option<String>,
+    pub failure_labels: BTreeMap<String, String>,
+    /// Failures of other tasks caused by the same incident.
+    pub concurrent_exceptions: Vec<ExceptionEntry>,
+}
+
+impl ExceptionEntry {
+    /// The stack trace's first line, which carries the exception's message.
+    pub fn summary(&self) -> &str {
+        self.stacktrace
+            .lines()
+            .next()
+            .filter(|line| !line.is_empty())
+            .unwrap_or(&self.exception_name)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobSection {
     Vertices,
     Checkpoints,
+    Exceptions,
 }
 
 /// Which job the poller loads in detail, and which part of it.
@@ -322,6 +364,7 @@ pub struct LoadedJob {
 pub enum SectionData {
     Vertices,
     Checkpoints(Result<Checkpoints, String>),
+    Exceptions(Result<Exceptions, String>),
 }
 
 pub struct Client {
@@ -364,6 +407,10 @@ impl Client {
                 JobSection::Checkpoints => {
                     SectionData::Checkpoints(self.checkpoints(&watch.jid).map_err(to_message))
                 }
+                JobSection::Exceptions => SectionData::Exceptions(
+                    self.get(&format!("/jobs/{}/exceptions", watch.jid))
+                        .map_err(to_message),
+                ),
             };
             LoadedJob { detail, section }
         });
@@ -537,5 +584,35 @@ mod tests {
                 records_out_per_sec: Some(1500.0),
             }
         );
+    }
+
+    #[test]
+    fn parses_exception_history_including_global_failures() {
+        let body = r#"{"exceptionHistory":{"truncated":false,"entries":[
+            {"exceptionName":"java.util.concurrent.TimeoutException",
+             "stacktrace":"java.util.concurrent.TimeoutException: Heartbeat timed out.\n\tat Foo.bar(Foo.java:1)",
+             "timestamp":20,"failureLabels":{"type":"system"},"taskName":"Source (1/1)",
+             "endpoint":"tm:1","taskManagerId":"tm-1",
+             "concurrentExceptions":[{"exceptionName":"E","stacktrace":"","timestamp":20,
+                                      "taskName":"Sink (1/1)","endpoint":null}]},
+            {"exceptionName":"org.apache.flink.util.FlinkException","stacktrace":"",
+             "timestamp":10,"taskName":null,"endpoint":null,"taskManagerId":null}]}}"#;
+
+        let history = serde_json::from_str::<Exceptions>(body).unwrap().history;
+
+        let [task, global] = &history.entries[..] else {
+            panic!("expected two entries");
+        };
+        assert_eq!(
+            task.summary(),
+            "java.util.concurrent.TimeoutException: Heartbeat timed out."
+        );
+        assert_eq!(task.failure_labels["type"], "system");
+        assert_eq!(
+            task.concurrent_exceptions[0].task_name.as_deref(),
+            Some("Sink (1/1)")
+        );
+        assert_eq!(global.task_name, None);
+        assert_eq!(global.summary(), "org.apache.flink.util.FlinkException");
     }
 }
