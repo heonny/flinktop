@@ -43,6 +43,10 @@ cargo build --release --target x86_64-unknown-linux-musl
 
 The result has no runtime dependencies, so it can be copied to an air-gapped server with `scp`.
 
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).
+
 ---
 
 Apache Flink, Flink, and Apache are trademarks of The Apache Software Foundation.
