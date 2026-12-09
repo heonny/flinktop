@@ -4,7 +4,7 @@ use ratatui::style::{Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Row, Table, TableState, Wrap};
 
-use super::{column_widths, fitted_row, format_ago, format_bytes, format_millis, message};
+use super::{MUTED, column_widths, fitted_row, format_ago, format_bytes, format_millis, message};
 use crate::api::{CheckpointEntry, Checkpoints};
 
 pub fn render(
@@ -91,7 +91,7 @@ fn summary_paragraph(checkpoints: &Checkpoints) -> Paragraph<'_> {
 
 fn last_failure_line(failed: Option<&CheckpointEntry>) -> Line<'_> {
     let Some(failed) = failed else {
-        return Line::from("last failure  none".dark_gray());
+        return Line::from("last failure  none".fg(MUTED));
     };
     Line::from(vec![
         format!(
@@ -161,7 +161,7 @@ fn entry_panel(entry: Option<&CheckpointEntry>) -> Paragraph<'_> {
         lines.push(Line::from(failure.as_str().red()));
     }
     if let Some(path) = &entry.external_path {
-        lines.push(Line::from(vec!["path ".dark_gray(), path.as_str().into()]));
+        lines.push(Line::from(vec!["path ".fg(MUTED), path.as_str().into()]));
     }
     Paragraph::new(lines)
         .wrap(Wrap { trim: true })

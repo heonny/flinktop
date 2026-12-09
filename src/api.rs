@@ -1,3 +1,7 @@
+mod nodes;
+
+pub use nodes::{LogFile, Node, NodeContent, NodeTab};
+
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -303,7 +307,7 @@ pub struct TaskManager {
     pub hardware: Hardware,
     pub memory_configuration: MemoryConfiguration,
     #[serde(skip)]
-    pub load: Option<TaskManagerLoad>,
+    pub load: Option<JvmLoad>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -329,16 +333,19 @@ pub struct MemoryConfiguration {
     pub total_process_memory: i64,
 }
 
+/// Live JVM figures of a JobManager or TaskManager.
 #[derive(Debug, Default)]
-pub struct TaskManagerLoad {
+pub struct JvmLoad {
     /// Share of the host's CPU the JVM uses, 0 to 1.
     pub cpu_load: Option<f64>,
     pub heap_used: Option<i64>,
+    pub heap_max: Option<i64>,
+    /// TaskManagers only.
     pub managed_used: Option<i64>,
 }
 
-const TASK_MANAGER_METRICS_QUERY: &str =
-    "get=Status.JVM.CPU.Load,Status.JVM.Memory.Heap.Used,Status.Flink.Memory.Managed.Used";
+const JVM_METRICS_QUERY: &str = "get=Status.JVM.CPU.Load,Status.JVM.Memory.Heap.Used,\
+Status.JVM.Memory.Heap.Max,Status.Flink.Memory.Managed.Used";
 
 /// Flink reports single-instance metric values as strings.
 #[derive(Deserialize)]
@@ -347,7 +354,7 @@ struct Metric {
     value: String,
 }
 
-impl From<Vec<Metric>> for TaskManagerLoad {
+impl From<Vec<Metric>> for JvmLoad {
     fn from(metrics: Vec<Metric>) -> Self {
         let find = |id: &str| {
             metrics
@@ -362,6 +369,7 @@ impl From<Vec<Metric>> for TaskManagerLoad {
                 .and_then(|v| v.parse().ok())
                 .filter(|load| (0.0..=1.0).contains(load)),
             heap_used: bytes("Status.JVM.Memory.Heap.Used"),
+            heap_max: bytes("Status.JVM.Memory.Heap.Max"),
             managed_used: bytes("Status.Flink.Memory.Managed.Used"),
         }
     }
@@ -418,8 +426,9 @@ pub enum JobSection {
 /// What the poller loads beyond the cluster and job overviews: the data of the open view.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Focus {
-    Jobs,
-    TaskManagers,
+    /// Nothing beyond the overviews.
+    Overview,
+    Cluster,
     Job(Watch),
 }
 
@@ -434,7 +443,13 @@ pub struct Snapshot {
     pub cluster: ClusterOverview,
     pub jobs: Vec<Job>,
     pub watched: Option<WatchedJob>,
-    pub taskmanagers: Option<Result<Vec<TaskManager>, String>>,
+    pub nodes: Option<Result<ClusterNodes, String>>,
+}
+
+pub struct ClusterNodes {
+    /// `None` when the JobManager's metrics could not be read.
+    pub jobmanager: Option<JvmLoad>,
+    pub taskmanagers: Vec<TaskManager>,
 }
 
 /// Kept apart from the overview so a job that vanishes (404) or fails to load does not
@@ -486,13 +501,22 @@ impl Client {
             Focus::Job(watch) => Some(self.watched_job(watch)),
             _ => None,
         };
-        let taskmanagers = (focus == &Focus::TaskManagers)
-            .then(|| self.taskmanagers().map_err(|e| format!("{e:#}")));
+        let nodes = (focus == &Focus::Cluster).then(|| {
+            self.taskmanagers()
+                .map(|taskmanagers| ClusterNodes {
+                    jobmanager: self
+                        .get::<Vec<Metric>>(&format!("/jobmanager/metrics?{JVM_METRICS_QUERY}"))
+                        .ok()
+                        .map(JvmLoad::from),
+                    taskmanagers,
+                })
+                .map_err(|e| format!("{e:#}"))
+        });
         Ok(Snapshot {
             cluster,
             jobs,
             watched,
-            taskmanagers,
+            nodes,
         })
     }
 
@@ -500,12 +524,9 @@ impl Client {
         let mut taskmanagers = self.get::<TaskManagers>("/taskmanagers")?.taskmanagers;
         taskmanagers.sort_by(|a, b| a.id.cmp(&b.id));
         for tm in &mut taskmanagers {
-            let path = format!(
-                "/taskmanagers/{}/metrics?{TASK_MANAGER_METRICS_QUERY}",
-                tm.id
-            );
+            let path = format!("/taskmanagers/{}/metrics?{JVM_METRICS_QUERY}", tm.id);
             match self.get::<Vec<Metric>>(&path) {
-                Ok(metrics) => tm.load = Some(TaskManagerLoad::from(metrics)),
+                Ok(metrics) => tm.load = Some(JvmLoad::from(metrics)),
                 Err(e) if is_bad_response(&e) => {}
                 // A transport failure would repeat for every TaskManager, one timeout
                 // each, so stop and show the list already fetched without the rest.
@@ -747,7 +768,7 @@ mod tests {
         let tm = &serde_json::from_str::<TaskManagers>(body)
             .unwrap()
             .taskmanagers[0];
-        let load = TaskManagerLoad::from(serde_json::from_str::<Vec<Metric>>(metrics).unwrap());
+        let load = JvmLoad::from(serde_json::from_str::<Vec<Metric>>(metrics).unwrap());
 
         assert_eq!(tm.last_heartbeat, 1796799211941);
         assert_eq!(tm.slots_number - tm.free_slots, 46);
@@ -760,6 +781,6 @@ mod tests {
             id: "Status.JVM.CPU.Load".to_owned(),
             value: "-1.0".to_owned(),
         }];
-        assert_eq!(TaskManagerLoad::from(Vec::from(unmeasured)).cpu_load, None);
+        assert_eq!(JvmLoad::from(Vec::from(unmeasured)).cpu_load, None);
     }
 }

@@ -5,7 +5,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 
 use super::{
-    backpressure_style, busy_style, clamp_scroll, ellipsize, format_ago, format_bytes,
+    MUTED, backpressure_style, busy_style, clamp_scroll, ellipsize, format_ago, format_bytes,
     format_count, format_duration, format_rate, ratio_span, state_style, vertex_label,
 };
 use crate::api::{JobDetail, Vertex};
@@ -98,7 +98,7 @@ fn tasks_text(vertex: &Vertex) -> String {
 }
 
 fn field<'a>(label: &'a str, value: impl Into<Span<'a>>) -> Line<'a> {
-    Line::from(vec![format!("{label:<18}").dark_gray(), value.into()])
+    Line::from(vec![format!("{label:<18}").fg(MUTED), value.into()])
 }
 
 fn lifecycle_fields<'a>(detail: &'a JobDetail, vertex: &'a Vertex) -> Vec<Line<'a>> {
@@ -131,9 +131,9 @@ fn traffic_fields(vertex: &Vertex) -> Vec<Line<'_>> {
         field("Bytes Sent", format_bytes(totals.write_bytes)),
         field("Bytes Received", format_bytes(totals.read_bytes)),
         Line::from(vec![
-            format!("{:<18}", "Busy / BP").dark_gray(),
+            format!("{:<18}", "Busy / BP").fg(MUTED),
             ratio_span(load.and_then(|l| l.busy_ratio), busy_style),
-            " / ".dark_gray(),
+            " / ".fg(MUTED),
             ratio_span(load.and_then(|l| l.backpressured_ratio), backpressure_style),
         ]),
         field(

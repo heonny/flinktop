@@ -1,5 +1,7 @@
 mod api;
+mod node;
 mod ui;
+mod viewer;
 
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
@@ -11,9 +13,10 @@ use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers
 use ratatui::widgets::TableState;
 
 use api::{
-    CheckpointEntry, Client, ExceptionEntry, Focus, Job, JobSection, SectionData, Snapshot, Vertex,
-    Watch, WatchedJob,
+    CheckpointEntry, Client, ExceptionEntry, Focus, Job, JobSection, Node, SectionData, Snapshot,
+    Vertex, Watch, WatchedJob,
 };
+use node::{FetchRequest, Fetched, KeyOutcome, NodeView};
 
 #[derive(Parser)]
 #[command(version, about = "Terminal monitor for Apache Flink clusters")]
@@ -38,9 +41,15 @@ enum PollerCommand {
 
 pub enum View {
     Jobs,
-    TaskManagers,
+    /// The JobManager in the first row, then the TaskManagers.
+    Cluster,
     JobDetail(Watch),
+    Node(Box<NodeView>),
 }
+
+/// Fetches of logs and thread dumps can take seconds on a large file; this bounds them
+/// apart from the poller's timeout, which follows the refresh interval.
+const NODE_FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub struct App {
     pub url: String,
@@ -49,7 +58,7 @@ pub struct App {
     pub last_error: Option<String>,
     pub last_update: Option<Instant>,
     pub table: TableState,
-    pub taskmanager_table: TableState,
+    pub cluster_table: TableState,
     /// Selection in whichever table the open detail section shows.
     pub detail_table: TableState,
     /// First visible line of the panel under the vertex table; back to the top whenever
@@ -74,6 +83,19 @@ impl App {
         self.snapshot.as_ref()?.jobs.get(self.table.selected()?)
     }
 
+    fn selected_node(&self) -> Option<Node> {
+        let Some(Ok(nodes)) = &self.snapshot.as_ref()?.nodes else {
+            return None;
+        };
+        match self.cluster_table.selected()? {
+            0 => Some(Node::JobManager),
+            row => nodes
+                .taskmanagers
+                .get(row - 1)
+                .map(|tm| Node::TaskManager(tm.id.clone())),
+        }
+    }
+
     fn open(&mut self, watch: Watch) -> PollerCommand {
         self.detail_table.select(Some(0));
         self.panel_scroll = 0;
@@ -82,8 +104,8 @@ impl App {
 
     fn show(&mut self, view: View) -> PollerCommand {
         let focus = match &view {
-            View::Jobs => Focus::Jobs,
-            View::TaskManagers => Focus::TaskManagers,
+            View::Jobs | View::Node(_) => Focus::Overview,
+            View::Cluster => Focus::Cluster,
             View::JobDetail(watch) => Focus::Job(watch.clone()),
         };
         self.view = view;
@@ -92,24 +114,27 @@ impl App {
 
     fn apply(&mut self, result: PollResult) {
         match result {
-            Ok(snapshot) => {
+            Ok(mut snapshot) => {
                 let old_jobs = self.snapshot.as_ref().map_or(&[][..], |s| &s.jobs);
                 let job_row =
                     follow_selection(self.table.selected(), old_jobs, &snapshot.jobs, |a, b| {
                         a.jid == b.jid
                     });
                 self.table.select(job_row);
-                if let Some(Ok(new)) = &snapshot.taskmanagers {
-                    let old = match self.snapshot.as_ref().and_then(|s| s.taskmanagers.as_ref()) {
-                        Some(Ok(old)) => &old[..],
-                        _ => &[],
-                    };
-                    let selected = self.taskmanager_table.selected();
-                    let row = follow_selection(selected, old, new, |a, b| a.id == b.id);
-                    self.taskmanager_table.select(row);
+                if let Some(Ok(new)) = &snapshot.nodes {
+                    let old = self.snapshot.as_ref().map_or(Vec::new(), cluster_ids);
+                    let new = cluster_row_ids(new);
+                    let selected = self.cluster_table.selected();
+                    let row = follow_selection(selected, &old, &new, |a, b| a == b);
+                    self.cluster_table.select(row);
                 }
                 let detail_row = self.detail_selection_after(&snapshot);
                 self.detail_table.select(detail_row);
+                // Only the Cluster view loads nodes; keeping the last list lets the
+                // selection follow the same node when that view opens again.
+                if snapshot.nodes.is_none() {
+                    snapshot.nodes = self.snapshot.as_mut().and_then(|s| s.nodes.take());
+                }
                 self.snapshot = Some(snapshot);
                 self.last_error = None;
                 self.last_update = Some(Instant::now());
@@ -142,6 +167,20 @@ impl App {
         }
         follow_selection(selected, &old_rows, &new_rows, |a, b| a == b)
     }
+}
+
+fn cluster_ids(snapshot: &Snapshot) -> Vec<Option<String>> {
+    match &snapshot.nodes {
+        Some(Ok(nodes)) => cluster_row_ids(nodes),
+        _ => Vec::new(),
+    }
+}
+
+/// Rows of the Cluster view: `None` for the JobManager, then each TaskManager's id.
+fn cluster_row_ids(nodes: &api::ClusterNodes) -> Vec<Option<String>> {
+    std::iter::once(None)
+        .chain(nodes.taskmanagers.iter().map(|tm| Some(tm.id.clone())))
+        .collect()
 }
 
 fn vertex_ids(watched: Option<&WatchedJob>) -> Vec<String> {
@@ -200,6 +239,7 @@ fn main() -> anyhow::Result<()> {
     let interval = Duration::from_secs(args.interval);
     let client = Client::new(&args.url, interval.max(Duration::from_secs(5)));
     let (results, commands) = spawn_poller(client, interval);
+    let (fetched, fetches) = node::spawn_fetcher(Client::new(&args.url, NODE_FETCH_TIMEOUT));
 
     let mut app = App {
         url: args.url,
@@ -208,13 +248,19 @@ fn main() -> anyhow::Result<()> {
         last_error: None,
         last_update: None,
         table: TableState::default(),
-        taskmanager_table: TableState::default(),
+        cluster_table: TableState::default(),
         detail_table: TableState::default(),
         panel_scroll: 0,
     };
 
     let mut terminal = ratatui::init();
-    let outcome = run(&mut terminal, &mut app, &results, &commands);
+    let channels = Channels {
+        results,
+        commands,
+        fetched,
+        fetches,
+    };
+    let outcome = run(&mut terminal, &mut app, &channels, interval);
     ratatui::restore();
     outcome
 }
@@ -226,7 +272,7 @@ fn spawn_poller(
     let (result_tx, result_rx) = mpsc::channel();
     let (command_tx, command_rx) = mpsc::channel();
     thread::spawn(move || {
-        let mut focus = Focus::Jobs;
+        let mut focus = Focus::Overview;
         loop {
             let result = client.snapshot(&focus).map_err(|e| format!("{e:#}"));
             if result_tx.send(result).is_err() {
@@ -247,15 +293,38 @@ fn spawn_poller(
     (result_rx, command_tx)
 }
 
+struct Channels {
+    results: Receiver<PollResult>,
+    commands: Sender<PollerCommand>,
+    fetched: Receiver<Fetched>,
+    fetches: Sender<FetchRequest>,
+}
+
 fn run(
     terminal: &mut DefaultTerminal,
     app: &mut App,
-    results: &Receiver<PollResult>,
-    commands: &Sender<PollerCommand>,
+    channels: &Channels,
+    interval: Duration,
 ) -> anyhow::Result<()> {
+    let Channels {
+        results,
+        commands,
+        fetched,
+        fetches,
+    } = channels;
     loop {
         while let Ok(result) = results.try_recv() {
             app.apply(result);
+        }
+        // Drained in every view: a result that lands after its node view closed is
+        // dropped instead of waiting in the channel for the next node view.
+        while let Ok(content) = fetched.try_recv() {
+            if let View::Node(view) = &mut app.view {
+                view.apply(content);
+            }
+        }
+        if let View::Node(view) = &mut app.view {
+            view.poll_follow(interval, fetches);
         }
         terminal.draw(|frame| ui::draw(frame, app))?;
 
@@ -268,31 +337,46 @@ fn run(
         if key.kind != KeyEventKind::Press {
             continue;
         }
-        if key.code == KeyCode::Char('q')
+        let typing = matches!(&app.view, View::Node(view) if view.search_input.is_some());
+        if (key.code == KeyCode::Char('q') && !typing)
             || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL))
         {
             return Ok(());
         }
+        if let View::Node(view) = &mut app.view {
+            let command = match view.handle_key(key, fetches) {
+                KeyOutcome::Handled => None,
+                KeyOutcome::Refresh => Some(PollerCommand::RefreshNow),
+                KeyOutcome::Back => Some(app.show(View::Cluster)),
+            };
+            if let Some(command) = command {
+                let _ = commands.send(command);
+            }
+            continue;
+        }
         let command = match (&app.view, key.code) {
             (_, KeyCode::Char('r')) => Some(PollerCommand::RefreshNow),
             (View::Jobs, KeyCode::Esc) => return Ok(()),
-            (View::Jobs, KeyCode::Tab) => Some(app.show(View::TaskManagers)),
+            (View::Jobs, KeyCode::Tab) => Some(app.show(View::Cluster)),
             (
-                View::TaskManagers,
+                View::Cluster,
                 KeyCode::Tab
                 | KeyCode::Esc
                 | KeyCode::Backspace
                 | KeyCode::Left
                 | KeyCode::Char('h'),
             ) => Some(app.show(View::Jobs)),
-            (View::TaskManagers, KeyCode::Down | KeyCode::Char('j')) => {
-                app.taskmanager_table.select_next();
+            (View::Cluster, KeyCode::Down | KeyCode::Char('j')) => {
+                app.cluster_table.select_next();
                 None
             }
-            (View::TaskManagers, KeyCode::Up | KeyCode::Char('k')) => {
-                app.taskmanager_table.select_previous();
+            (View::Cluster, KeyCode::Up | KeyCode::Char('k')) => {
+                app.cluster_table.select_previous();
                 None
             }
+            (View::Cluster, KeyCode::Enter | KeyCode::Right | KeyCode::Char('l')) => app
+                .selected_node()
+                .map(|node| app.show(View::Node(Box::new(NodeView::open(node, fetches))))),
             (View::Jobs, KeyCode::Down | KeyCode::Char('j')) => {
                 app.table.select_next();
                 None

@@ -18,12 +18,15 @@ flinktop --url http://jobmanager:8081 --interval 5
 | Key | Action |
 |---|---|
 | `j` / `↓`, `k` / `↑` | Move selection |
-| `Enter` / `l` / `→` | Open the selected job |
-| `Tab` | Switch between the Jobs and TaskManagers views, or between a job's sections |
-| `1`, `2`, `3` | Jump to a job's Vertices, Checkpoints or Exceptions section |
-| `PageUp` / `PageDown` | Scroll the panel under the vertex or exception table |
-| `Esc` / `h` / `←` | Back to the job list (quits from the job list) |
-| `r` | Refresh now |
+| `Enter` / `l` / `→` | Open the selected job, node or log file |
+| `Tab` | Switch between the Jobs and Cluster views, a job's sections, or a node's tabs |
+| `1` to `4` | Jump to a job's section or a node's tab by number |
+| `PageUp` / `PageDown` | Scroll the panel under the vertex or exception table, or a page of text |
+| `g` / `G` | Jump to the top or the end of a log or thread dump |
+| `/`, `n` / `N` | Search a log or thread dump, ignoring the case of ASCII letters, then go to the next or previous match |
+| `f` | Follow a log: reload it every refresh interval and stay at its end |
+| `Esc` / `h` / `←` | Back one level; quits from the job list |
+| `r` | Refresh now; in a node view, reload the open tab |
 | `q` | Quit |
 
 Cells that do not fit end in `…`. In a job, the panel under each table shows the selected
@@ -31,8 +34,12 @@ row in detail: for a vertex, its operator tree and the same fields as the Web Da
 vertex Detail tab; for a checkpoint, its failure message and path, wrapped; for an
 exception, its stack trace and the tasks that failed with it.
 
-The TaskManagers view lists each TaskManager with its slots, CPU load, heap and managed
-memory use, and last heartbeat; the panel shows its address, hardware and memory layout.
+The Cluster view lists the JobManager, then each TaskManager with its slots, CPU load,
+heap and managed memory use, and last heartbeat; for a TaskManager, the panel shows its
+address, hardware and memory layout. `Enter` opens a node's log, stdout, log files and
+thread dump. A log larger than 16 MB shows its last 16 MB. When Flink logs to the console,
+as it usually does in containers, there are no log files to show; read them with
+`docker logs` or `kubectl logs`.
 
 ## Build a portable Linux binary
 

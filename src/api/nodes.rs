@@ -1,0 +1,261 @@
+use std::io::Read;
+
+use anyhow::Context;
+use serde::Deserialize;
+
+use super::Client;
+
+/// A process of the cluster whose files and threads can be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Node {
+    JobManager,
+    TaskManager(String),
+}
+
+impl Node {
+    pub fn label(&self) -> &str {
+        match self {
+            Node::JobManager => "JobManager",
+            Node::TaskManager(id) => id,
+        }
+    }
+
+    fn path(&self) -> String {
+        match self {
+            Node::JobManager => "/jobmanager".to_owned(),
+            Node::TaskManager(id) => format!("/taskmanagers/{id}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NodeTab {
+    Log,
+    Stdout,
+    LogList,
+    /// A file picked from the log list.
+    LogFile(String),
+    ThreadDump,
+}
+
+pub enum NodeContent {
+    Text(NodeText),
+    Files(Vec<LogFile>),
+}
+
+pub struct NodeText {
+    pub text: String,
+    /// Size of the whole file; larger than `text` when only its end was kept.
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LogFile {
+    pub name: String,
+    pub size: u64,
+    pub mtime: i64,
+}
+
+#[derive(Deserialize)]
+struct LogFiles {
+    logs: Vec<LogFile>,
+}
+
+#[derive(Deserialize)]
+struct ThreadDump {
+    #[serde(rename = "threadInfos")]
+    thread_infos: Vec<ThreadInfo>,
+}
+
+#[derive(Deserialize)]
+struct ThreadInfo {
+    #[serde(rename = "stringifiedThreadInfo")]
+    stringified: String,
+}
+
+/// Flink serves logs whole, without range requests, so a large file is read to the end
+/// and only this much of its tail is kept.
+const TEXT_TAIL_BYTES: usize = 16 << 20;
+/// Replaces ureq's default 10 MB cap on a JSON body, which a TaskManager with many more
+/// threads than the 1.4 MB dump seen on 2.2.1 could pass; it remains a guard against an
+/// unbounded body.
+const THREAD_DUMP_MAX_BYTES: u64 = 256 << 20;
+
+impl Client {
+    pub fn node_content(&self, node: &Node, tab: &NodeTab) -> Result<NodeContent, String> {
+        let base = node.path();
+        let result = match tab {
+            NodeTab::Log => self.text(&format!("{base}/log")),
+            NodeTab::Stdout => self.text(&format!("{base}/stdout")),
+            NodeTab::LogFile(name) => self.text(&format!("{base}/logs/{}", encode_segment(name))),
+            NodeTab::LogList => self
+                .get::<LogFiles>(&format!("{base}/logs"))
+                .map(|files| NodeContent::Files(files.logs)),
+            NodeTab::ThreadDump => self.thread_dump(&format!("{base}/thread-dump")),
+        };
+        result.map_err(|error| error_message(node, tab, &error))
+    }
+
+    fn text(&self, path: &str) -> anyhow::Result<NodeContent> {
+        let url = format!("{}{path}", self.base_url);
+        let mut response = self
+            .agent
+            .get(&url)
+            .call()
+            .with_context(|| format!("GET {url}"))?;
+        let (tail, total_bytes) = read_tail(response.body_mut().as_reader(), TEXT_TAIL_BYTES)
+            .with_context(|| format!("GET {url}"))?;
+        Ok(NodeContent::Text(NodeText {
+            text: printable(&String::from_utf8_lossy(&tail)),
+            total_bytes,
+        }))
+    }
+
+    fn thread_dump(&self, path: &str) -> anyhow::Result<NodeContent> {
+        let url = format!("{}{path}", self.base_url);
+        let dump: ThreadDump = self
+            .agent
+            .get(&url)
+            .call()
+            .and_then(|mut response| {
+                response
+                    .body_mut()
+                    .with_config()
+                    .limit(THREAD_DUMP_MAX_BYTES)
+                    .read_json()
+            })
+            .with_context(|| format!("GET {url}"))?;
+        let text: Vec<&str> = dump
+            .thread_infos
+            .iter()
+            .map(|thread| thread.stringified.trim_end())
+            .collect();
+        let text = printable(&text.join("\n\n"));
+        Ok(NodeContent::Text(NodeText {
+            total_bytes: text.len() as u64,
+            text,
+        }))
+    }
+}
+
+/// Tabs become spaces and other control characters are dropped: written to the terminal
+/// as they are, an escape sequence in a log line would move the cursor or recolor the
+/// screen.
+fn printable(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '\t' => out.push_str("    "),
+            '\n' => out.push(ch),
+            ch if ch.is_control() => {}
+            ch => out.push(ch),
+        }
+    }
+    out
+}
+
+/// For a file, 404 is the JobManager's answer when it is missing and 500 the
+/// TaskManager's on 2.2.1. The log list and thread dump have no such meaning for them.
+fn error_message(node: &Node, tab: &NodeTab, error: &anyhow::Error) -> String {
+    let reads_a_file = matches!(tab, NodeTab::Log | NodeTab::Stdout | NodeTab::LogFile(_));
+    match error.downcast_ref::<ureq::Error>() {
+        Some(ureq::Error::StatusCode(status @ (404 | 500))) if reads_a_file => format!(
+            "{} answered HTTP {status} for this file. Flink serves log files only when \
+             it logs to files; in containers it usually logs to the console, so read \
+             it with `docker logs` or `kubectl logs`.",
+            node.label()
+        ),
+        _ => format!("{error:#}"),
+    }
+}
+
+/// Reads everything but keeps only the last `keep` bytes, cut at a line start so the
+/// first line shown is whole.
+fn read_tail(mut reader: impl Read, keep: usize) -> std::io::Result<(Vec<u8>, u64)> {
+    let mut kept = Vec::new();
+    let mut total = 0u64;
+    let mut chunk = vec![0u8; 64 << 10];
+    loop {
+        let read = reader.read(&mut chunk)?;
+        if read == 0 {
+            break;
+        }
+        total += read as u64;
+        kept.extend_from_slice(&chunk[..read]);
+        // Trimming only past twice the budget keeps the copying amortized.
+        if kept.len() > 2 * keep {
+            kept.drain(..kept.len() - keep);
+        }
+    }
+    if kept.len() > keep {
+        kept.drain(..kept.len() - keep);
+    }
+    if (kept.len() as u64) < total
+        && let Some(newline) = kept.iter().position(|&byte| byte == b'\n')
+    {
+        kept.drain(..=newline);
+    }
+    Ok((kept, total))
+}
+
+/// Log file names come from the server's own list; this keeps one that holds a space or
+/// a slash from changing the request path.
+fn encode_segment(name: &str) -> String {
+    name.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                char::from(byte).to_string()
+            }
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_tail_keeps_whole_lines_from_the_end() {
+        let text = b"first\nsecond\nthird\n";
+        assert_eq!(read_tail(&text[..], 100).unwrap(), (text.to_vec(), 19));
+        assert_eq!(read_tail(&text[..], 8).unwrap(), (b"third\n".to_vec(), 19));
+    }
+
+    #[test]
+    fn printable_drops_escape_sequences_but_keeps_lines() {
+        assert_eq!(printable("a\tb\r\n\u{1b}[31mred\n"), "a    b\n[31mred\n");
+    }
+
+    #[test]
+    fn console_hint_only_for_file_tabs() {
+        let error = || anyhow::Error::from(ureq::Error::StatusCode(500));
+        let node = Node::TaskManager("tm-1".to_owned());
+        assert!(error_message(&node, &NodeTab::Log, &error()).contains("kubectl logs"));
+        let dump = error_message(&node, &NodeTab::ThreadDump, &error());
+        assert!(!dump.contains("kubectl logs"), "{dump}");
+    }
+
+    #[test]
+    fn encode_segment_escapes_path_characters() {
+        assert_eq!(
+            encode_segment("flink--taskexecutor-0.log"),
+            "flink--taskexecutor-0.log"
+        );
+        assert_eq!(encode_segment("a b/../c"), "a%20b%2F..%2Fc");
+    }
+
+    #[test]
+    fn parses_log_list_and_thread_dump() {
+        let files: LogFiles = serde_json::from_str(
+            r#"{"logs":[{"name":"flink.log","size":43864,"mtime":1796802422926}]}"#,
+        )
+        .unwrap();
+        assert_eq!(files.logs[0].size, 43864);
+        let dump: ThreadDump = serde_json::from_str(
+            r#"{"threadInfos":[{"threadName":"main","stringifiedThreadInfo":"\"main\" Id=1\n"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(dump.thread_infos[0].stringified, "\"main\" Id=1\n");
+    }
+}

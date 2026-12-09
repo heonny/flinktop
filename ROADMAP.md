@@ -17,22 +17,26 @@ cluster answered but the feature is disabled by configuration there.
 | Job › Overview › vertex Detail | panel under the vertex table | `/jobs/:jid`, its plan and vertices |
 | Job › Checkpoints: overview, history, summary | Checkpoints section | `/jobs/:jid/checkpoints`, `.../config` |
 | Job › Exceptions | Exceptions section | `/jobs/:jid/exceptions` |
-| Task Managers: list | TaskManagers view | `/taskmanagers`, `/taskmanagers/:id/metrics` |
+| Task Managers: list | TaskManagers view, now the Cluster view | `/taskmanagers`, `/taskmanagers/:id/metrics` |
 
-## M1: logs and thread dumps
+## M1: logs and thread dumps, done
 
 What someone on site reaches for first when a job misbehaves and port 8081 is closed.
+The Cluster view lists the JobManager in its first row, then the TaskManagers. `Enter`
+on any of them opens a node view with the tabs Log, Stdout, Log List and Thread Dump.
 
-| Web Dashboard | REST | Notes |
+| Web Dashboard | REST | flinktop |
 |---|---|---|
-| Job Manager › Log List, Logs, Stdout | `/jobmanager/logs`, `/jobmanager/logs/:name`, `/jobmanager/log`, `/jobmanager/stdout` | viewer with tail, follow and search |
-| Task Manager › Log List, Logs, Stdout | `/taskmanagers/:id/logs`, `.../logs/:name`, `.../log`, `.../stdout` | the same viewer, opened from the TaskManagers view |
-| Job Manager › Thread Dump | `/jobmanager/thread-dump` | 0.3 MB on 2.2.1; needs search |
-| Task Manager › Thread Dump | `/taskmanagers/:id/thread-dump` | 1.4 MB on 2.2.1; needs search and paging |
+| Job Manager › Log List, Logs, Stdout | `/jobmanager/logs`, `/jobmanager/logs/:name`, `/jobmanager/log`, `/jobmanager/stdout` | node view of the JobManager row |
+| Task Manager › Log List, Logs, Stdout | `/taskmanagers/:id/logs`, `.../logs/:name`, `.../log`, `.../stdout` | node view of a TaskManager row |
+| Job Manager › Thread Dump | `/jobmanager/thread-dump` | Thread Dump tab; 0.3 MB on 2.2.1 |
+| Task Manager › Thread Dump | `/taskmanagers/:id/thread-dump` | Thread Dump tab; 1.4 MB on 2.2.1 |
 
-Logs need care: when Flink runs in containers and logs to the console, the log list is
-empty and `/log` answers 404 or 500, as on 2.2.1. Show that, and point to
-`docker logs` or `kubectl logs`, instead of an error.
+Log, Stdout and Thread Dump are text views with search and follow; Log List is a table
+whose files open in the same text view. Flink sends a log whole, without
+range requests, so flinktop reads it to the end and keeps the last 16 MB. When Flink runs
+in containers and logs to the console, the log list is empty and `/log` answers 404 or
+500, as on 2.2.1; the view says so and points to `docker logs` or `kubectl logs`.
 
 ## M2: vertex drill-down
 
@@ -60,6 +64,8 @@ holding what the Web Dashboard shows under a vertex; `Detail` is today's panel.
 | Job › Accumulators | `/jobs/:jid/accumulators` | |
 
 ## M4: JobManager and TaskManager configuration and metrics
+
+Each becomes another tab of the node view.
 
 | Web Dashboard | REST | Notes |
 |---|---|---|

@@ -1,6 +1,7 @@
 mod checkpoints;
+mod cluster;
 mod exceptions;
-mod taskmanagers;
+mod node;
 mod vertex;
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -12,8 +13,15 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Row, Table, TableState, Tabs, Wrap};
 
 use crate::api::{ClusterOverview, Job, JobDetail, JobSection, SectionData, Watch, WatchedJob};
+use crate::node::NodeBody;
 use crate::{App, View, watched_for};
 use unicode_width::UnicodeWidthChar;
+
+/// Secondary text such as labels, ids and key hints. ANSI "bright black" comes from the
+/// terminal theme and nearly matches the background in some dark themes. Color 246 of
+/// the 256-color palette is #949494 unless a theme overrides it, about 4.5:1 against a
+/// #2b2f36 background and 3:1 against white.
+const MUTED: Color = Color::Indexed(246);
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let [header, body, status] = Layout::vertical([
@@ -24,6 +32,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     .areas(frame.area());
 
     frame.render_widget(header_line(app), header);
+    if let View::Node(view) = &mut app.view {
+        node::render(frame, body, view);
+        frame.render_widget(status_line(app), status);
+        return;
+    }
     match (&app.view, &app.snapshot) {
         (_, None) => frame.render_widget(placeholder(app), body),
         (View::Jobs, Some(snapshot)) => {
@@ -31,17 +44,15 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             let table = jobs_table(&snapshot.jobs, content);
             frame.render_stateful_widget(table, content, &mut app.table);
         }
-        (View::TaskManagers, Some(snapshot)) => {
+        (View::Cluster, Some(snapshot)) => {
             let content = cluster_tabs(frame, body, 1);
-            match &snapshot.taskmanagers {
-                Some(Ok(list)) => {
-                    taskmanagers::render(frame, content, list, &mut app.taskmanager_table)
-                }
+            match &snapshot.nodes {
+                Some(Ok(nodes)) => cluster::render(frame, content, nodes, &mut app.cluster_table),
                 Some(Err(error)) => frame.render_widget(
                     message(format!("Could not load TaskManagers: {error}").red()),
                     content,
                 ),
-                None => frame.render_widget(message("Loading TaskManagers..."), content),
+                None => frame.render_widget(message("Loading the cluster..."), content),
             }
         }
         (View::JobDetail(watch), Some(snapshot)) => match watched_for(&app.view, Some(snapshot)) {
@@ -54,6 +65,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             ),
             None => frame.render_widget(message(format!("Loading job {}...", watch.jid)), body),
         },
+        (View::Node(_), Some(_)) => unreachable!("drawn above"),
     }
     frame.render_widget(status_line(app), status);
 }
@@ -63,7 +75,7 @@ fn cluster_tabs(frame: &mut Frame, area: Rect, selected: usize) -> Rect {
     let [tabs, content] =
         Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
     frame.render_widget(
-        Tabs::new([" Jobs ", " TaskManagers "])
+        Tabs::new([" Jobs ", " Cluster "])
             .select(selected)
             .highlight_style(Style::new().add_modifier(Modifier::REVERSED)),
         tabs,
@@ -103,7 +115,7 @@ fn render_job_detail(
     let info_line = Line::from(vec![
         Span::styled(detail.state.as_str(), state_style(&detail.state)),
         format!("  duration {}", format_duration(detail.duration)).into(),
-        format!("  job id {}", detail.jid).dark_gray(),
+        format!("  job id {}", detail.jid).fg(MUTED),
     ]);
     let title = format!(" {} ", detail.name);
     frame.render_widget(
@@ -313,7 +325,7 @@ fn jobs_table(jobs: &[Job], area: Rect) -> Table<'_> {
             Span::raw(job.name.as_str()),
             Span::raw(format_duration(job.duration)),
             Span::raw(format!("{}/{}", job.tasks.running, job.tasks.total)),
-            Span::raw(job.jid.as_str()).dark_gray(),
+            Span::raw(job.jid.as_str()).fg(MUTED),
         ];
         fitted_row(cells, &columns)
     });
@@ -382,9 +394,16 @@ fn placeholder(app: &App) -> Paragraph<'_> {
 }
 
 fn status_line(app: &App) -> Line<'_> {
-    let keys = match app.view {
-        View::Jobs => " q quit  j/k move  enter open  tab taskmanagers  r refresh ",
-        View::TaskManagers => " esc back  tab jobs  j/k move  q quit  r refresh ",
+    let keys = match &app.view {
+        View::Jobs => " q quit  j/k move  enter open  tab cluster  r refresh ",
+        View::Cluster => " esc back  tab jobs  j/k move  enter logs  q quit  r refresh ",
+        View::Node(view) => match view.body {
+            NodeBody::Files(_) => " esc back  tab/1-4 tab  j/k move  enter open  r reload  q quit ",
+            NodeBody::Text { .. } => {
+                " esc back  tab/1-4 tab  j/k pgup/pgdn g/G scroll  / search  n/N next  f follow  r reload  q quit "
+            }
+            NodeBody::Loading | NodeBody::Failed(_) => " esc back  tab/1-4 tab  r reload  q quit ",
+        },
         View::JobDetail(Watch {
             section: JobSection::Checkpoints,
             ..
@@ -393,7 +412,7 @@ fn status_line(app: &App) -> Line<'_> {
             " esc back  tab section  j/k move  pgup/pgdn panel  q quit  r refresh "
         }
     }
-    .dark_gray();
+    .fg(MUTED);
     match (&app.last_error, app.last_update) {
         (Some(error), Some(at)) => Line::from(vec![
             format!(" ERROR {error} (data is {}s old) ", at.elapsed().as_secs()).red(),
@@ -414,7 +433,7 @@ fn state_style(state: &str) -> Style {
         "FAILED" | "FAILING" => Color::Red,
         "RESTARTING" | "INITIALIZING" | "CREATED" | "RECONCILING" => Color::Yellow,
         "FINISHED" => Color::Blue,
-        "CANCELED" | "CANCELLING" | "SUSPENDED" => Color::DarkGray,
+        "CANCELED" | "CANCELLING" | "SUSPENDED" => MUTED,
         _ => Color::Reset,
     };
     Style::new().fg(color)
