@@ -19,7 +19,7 @@ cluster answered but the feature is disabled by configuration there.
 | Job › Exceptions | Exceptions section | `/jobs/:jid/exceptions` |
 | Task Managers: list | TaskManagers view, now the Cluster view | `/taskmanagers`, `/taskmanagers/:id/metrics` |
 
-## M1: logs and thread dumps, done
+## M1: logs and thread dumps, done in v0.2.0
 
 What someone on site reaches for first when a job misbehaves and port 8081 is closed.
 The Cluster view lists the JobManager in its first row, then the TaskManagers. `Enter`
@@ -38,7 +38,7 @@ range requests, so flinktop reads it to the end and keeps the last 16 MB. When F
 in containers and logs to the console, the log list is empty and `/log` answers 404 or
 500, as on 2.2.1; the view says so and points to `docker logs` or `kubectl logs`.
 
-## M2: vertex drill-down, done
+## M2: vertex drill-down, done in v0.2.0
 
 The vertex table stays as it is. The panel under it has tabs, switched with `[` and `]`,
 holding what the Web Dashboard shows under a vertex. Checked against Flink 2.0.0 and 2.3.1.
