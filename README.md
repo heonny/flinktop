@@ -2,6 +2,8 @@
 
 Terminal UI monitor for Apache Flink clusters.
 
+![Jobs view: running, canceled, failed and finished jobs](docs/img/jobs.png)
+
 Built for on-site maintenance where the JobManager web port is not reachable from your laptop:
 SSH into a cluster node and run `flinktop` there. It reads the same REST API the Flink Web
 Dashboard uses, ships as a single binary, and only reads (it never changes cluster state).
@@ -34,12 +36,18 @@ row in detail: for a vertex, its operator tree and the same fields as the Web Da
 vertex Detail tab; for a checkpoint, its failure message and path, wrapped; for an
 exception, its stack trace and the tasks that failed with it.
 
+![A running job's vertices, with the selected vertex in the panel](docs/img/job-running.png)
+
 The Cluster view lists the JobManager, then each TaskManager with its slots, CPU load,
 heap and managed memory use, and last heartbeat; for a TaskManager, the panel shows its
 address, hardware and memory layout. `Enter` opens a node's log, stdout, log files and
 thread dump. A log larger than 16 MB shows its last 16 MB. When Flink logs to the console,
 as it usually does in containers, there are no log files to show; read them with
 `docker logs` or `kubectl logs`.
+
+![Cluster view with the JobManager and two TaskManagers](docs/img/cluster.png)
+
+![A TaskManager's log in the node view](docs/img/node-log.png)
 
 ## Build a portable Linux binary
 
