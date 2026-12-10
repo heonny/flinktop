@@ -177,15 +177,9 @@ fn render_vertices(
     let selected = selection
         .selected()
         .and_then(|row| detail.vertices.get(row));
-    // At most half the area, so a tall operator tree cannot squeeze the table away.
-    let half = area.height / 2;
-    let panel_height = match tab {
-        VertexTab::Detail => vertex::panel_height(detail, selected).min(half),
-        // Fixed, so the table keeps its height while a tab's rows load.
-        _ => half,
-    };
-    let [table_area, panel_area] =
-        Layout::vertical([Constraint::Fill(1), Constraint::Length(panel_height)]).areas(area);
+    // Half the area whatever the tab or vertex shows, so neither the table nor the
+    // panel jumps when the tab changes, the selection moves or a tab's rows load.
+    let [table_area, panel_area] = Layout::vertical([Constraint::Fill(1); 2]).areas(area);
     let table = vertices_table(detail, table_area);
     frame.render_stateful_widget(table, table_area, selection);
     vertex::render_panel(

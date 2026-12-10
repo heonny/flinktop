@@ -24,13 +24,6 @@ fn content_rows(detail: &JobDetail, vertex: &Vertex) -> u16 {
     u16::try_from(rows).unwrap_or(u16::MAX)
 }
 
-/// Height that shows the whole Detail tab for `vertex` without scrolling.
-pub fn panel_height(detail: &JobDetail, vertex: Option<&Vertex>) -> u16 {
-    vertex
-        .map_or(0, |v| content_rows(detail, v))
-        .saturating_add(2)
-}
-
 /// The panel under the vertex table: the selected vertex in the tab chosen with `[` and
 /// `]`. `panel` is what the poller loaded for a tab other than Detail.
 pub fn render_panel(
