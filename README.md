@@ -12,8 +12,9 @@ what to look at first and which setting to consider.
 
 It is built for on-site maintenance where the JobManager's web port cannot be reached from
 your laptop: SSH into a cluster node and run `flinktop` there. It is a single binary that
-reads the same REST API as the Web Dashboard. It only reads, so it never changes the
-cluster, and it connects to nothing but the address you give it.
+reads the same REST API as the Web Dashboard. It only reads and never changes the cluster,
+unless you start it with [`--allow-actions`](#actions). It connects to nothing but the
+address you give it.
 
 - **Jobs:** vertices with busy time, back pressure and throughput, per-subtask details,
   checkpoints and exceptions
@@ -81,6 +82,29 @@ flinktop --url https://jobmanager:8081 --ca-cert ca.pem --client-cert me.pem --c
 `--insecure` accepts any certificate. Use it only where nobody can get between you and the
 cluster.
 
+### Actions
+
+flinktop can trigger a checkpoint. This is off unless you ask for it, together with the
+address:
+
+```bash
+flinktop --url http://jobmanager:8081 --allow-actions
+```
+
+The header line then says `ACTIONS ON`. Open a job and press `x`. flinktop shows the
+cluster, the job and what can happen, and sends the request once you have typed `yes`.
+
+- It never repeats a request by itself. If the answer gets lost, it says `unknown` and keeps asking
+  Flink for the outcome, by an id chosen before sending. Until that is known, `x` offers to
+  send the same request again under the same id.
+- Until an action is over, the job takes no other from flinktop.
+- When you quit, it prints what it sent, with the job, the id and the outcome. Quitting does
+  not stop an action.
+- It takes no proxy from the environment for these requests.
+
+A checkpoint costs the job I/O, and if it fails, a job that tolerates no failed checkpoint
+restarts. The question says so for such a job.
+
 ### Keys
 
 | Key | Action |
@@ -94,6 +118,7 @@ cluster.
 | `g` / `G` | Jump to the top or the end of a node's text |
 | `/`, `n` / `N` | Search a node's text, ignoring the case of ASCII letters, then go to the next or previous match |
 | `/`, `m` | In the vertex panel: filter the Metrics tab by name, and change the mode of the FlameGraph tab |
+| `x` | In a job, with `--allow-actions`: open the actions |
 | `f` | Follow a log: reload it every refresh interval and stay at its end |
 | `Esc` / `h` / `←` | Back one level; quits from the job list |
 | `r` | Refresh now, including data that is otherwise reused for some seconds; in a node view, reload the open tab |

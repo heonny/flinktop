@@ -232,5 +232,5 @@ log directory.
 
 flinktop covers the read-only views of the Web Dashboard except two: the timeline of a whole
 job, for which each vertex has its own, and the result files of the profiler, which are HTML
-pages. Actions such as canceling a job or taking a savepoint are not
-possible. The [roadmap](ROADMAP.md) says what comes next.
+pages. Of the actions that change a cluster, it can only
+[trigger a checkpoint](README.md#actions) so far, not cancel a job or take a savepoint. The [roadmap](ROADMAP.md) says what comes next.

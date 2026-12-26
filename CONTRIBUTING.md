@@ -18,8 +18,8 @@ Remove host names, credentials and business data first. Report security problems
 ## Before a larger change
 
 Open an issue first. The [roadmap](ROADMAP.md) shows what is planned. Two limits are
-deliberate: flinktop only reads from the cluster, and it stays a single binary that runs on
-an air-gapped server.
+deliberate: flinktop only reads from the cluster unless started with `--allow-actions`, and
+it stays a single binary that runs on an air-gapped server.
 
 ## Build and test
 
@@ -43,6 +43,10 @@ tools/smoke.sh target/debug/flinktop http://localhost:8081
 A new screen belongs in `tools/smoke.sh`. `tools/smoke-tls.sh` checks what must be refused over
 HTTPS.
 
+`tools/smoke-actions.sh <flinktop binary> flink:2.3` checks what changes a cluster. It starts
+a cluster of its own and takes no address, so that it cannot act on a real one. It needs a
+host that reaches containers by address, as Linux does.
+
 To try a change against a real cluster, start one with Docker:
 
 ```bash
@@ -57,6 +61,7 @@ docker rm -f flinktop-jobmanager flinktop-taskmanager
 |---|---|
 | `src/main.rs` | Arguments, app state, key handling and the refresh thread |
 | `src/api.rs`, `src/api/` | REST client and response types |
+| `src/actions.rs`, `src/actions/` | Requests that change the cluster, and the confirmation before them |
 | `src/diagnosis.rs`, `src/diagnosis/` | Rules that turn measurements into findings |
 | `src/tls.rs` | Certificates for HTTPS |
 | `tools/` | A local Flink cluster, and a check of every screen against it |

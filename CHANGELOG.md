@@ -4,6 +4,17 @@ What changed for users in each release. Versions follow
 [Semantic Versioning](https://semver.org/); before 1.0, a minor release may change keys or
 options.
 
+## 0.9.0 - 2026-12-26
+
+### Added
+
+- `--allow-actions`, off by default, and with it the first action that changes a cluster:
+  `x` in a job triggers a checkpoint, after a typed confirmation.
+
+### Fixed
+
+- A user name and password in `--url` no longer appear on the screen.
+
 ## 0.8.0 - 2026-12-26
 
 ### Added

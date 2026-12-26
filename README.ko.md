@@ -12,7 +12,8 @@ Apache Flink 클러스터를 위한 터미널 UI입니다. Web Dashboard가 보�
 
 노트북에서 JobManager 웹 포트에 접근할 수 없는 현장 유지보수를 위해 만들었습니다. 클러스터
 노드에 SSH로 접속해 그곳에서 `flinktop`을 실행하면 됩니다. 단일 바이너리이고, Web Dashboard와 같은
-REST API를 읽습니다. 읽기만 하므로 클러스터를 바꾸지 않으며, 지정한 주소 외에는 어디에도 연결하지
+REST API를 읽습니다. [`--allow-actions`](#작업)로 켜지 않는 한 읽기만 하고
+클러스터를 바꾸지 않으며, 지정한 주소 외에는 어디에도 연결하지
 않습니다.
 
 - **Jobs:** vertex별 busy 시간, back pressure, 처리량과 subtask별 상세, 체크포인트, exception
@@ -74,6 +75,26 @@ flinktop --url https://jobmanager:8081 --ca-cert ca.pem --client-cert me.pem --c
 
 `--insecure`는 어떤 인증서든 받아들입니다. 나와 클러스터 사이에 아무도 끼어들 수 없는 곳에서만 쓰세요.
 
+### 작업
+
+flinktop에서 체크포인트를 실행할 수 있습니다. 평소에는 꺼져 있고, 주소와 함께 직접 켜야 합니다.
+
+```bash
+flinktop --url http://jobmanager:8081 --allow-actions
+```
+
+켜면 맨 위 줄에 `ACTIONS ON`이 나옵니다. job을 열고 `x`를 누르세요. 클러스터와 job, 일어날 수 있는 일을 먼저
+보여 주고, `yes`를 입력해야 요청을 보냅니다.
+
+- 요청을 스스로 다시 보내지 않습니다. 응답을 받지 못하면 `unknown`으로 표시하고, 보내기 전에 정한 id로 결과를 계속
+  조회합니다. 결과를 알 때까지는 `x`에서 같은 요청을 같은 id로 다시 보낼 수 있습니다.
+- 작업이 끝나기 전에는 flinktop에서 같은 job에 다른 작업을 시작할 수 없습니다.
+- 종료하면 보낸 작업의 job, id, 결과를 터미널에 출력합니다. flinktop을 종료해도 작업은 멈추지 않습니다.
+- 이 요청에는 환경 변수로 설정한 proxy를 쓰지 않습니다.
+
+체크포인트는 job의 I/O를 쓰고, 실패를 허용하지 않는 job은 체크포인트가 실패하면 재시작합니다. 그런 job이면
+확인 창에서 알려 줍니다.
+
 ### 키
 
 | 키 | 동작 |
@@ -87,6 +108,7 @@ flinktop --url https://jobmanager:8081 --ca-cert ca.pem --client-cert me.pem --c
 | `g` / `G` | 노드 화면 텍스트의 맨 위 또는 맨 끝으로 이동 |
 | `/`, `n` / `N` | 노드 화면 텍스트 검색. ASCII 영문자는 대소문자를 구분하지 않으며, 다음이나 이전 결과로 이동 |
 | `/`, `m` | vertex 패널에서 Metrics 탭을 이름으로 거르기, FlameGraph 탭의 모드 바꾸기 |
+| `x` | `--allow-actions`로 켰을 때 job에서 작업 메뉴 열기 |
 | `f` | log 따라가기. 갱신 주기마다 다시 읽고 끝에 머무름 |
 | `Esc` / `h` / `←` | 한 단계 뒤로. job 목록에서는 종료 |
 | `r` | 지금 갱신. 몇 초 동안 재사용하던 데이터도 다시 읽음. 노드 화면에서는 열린 탭을 다시 읽음 |

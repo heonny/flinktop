@@ -134,8 +134,15 @@ later as the last page of the Job section.
 - A message for the features a cluster has disabled, instead of an error.
 - CI opens every screen against Flink 2.0, 2.1, 2.2 and 2.3, and against 2.3 over HTTPS.
 
-## After the read-only views
+## Actions that change a cluster
 
-Behind a flag that is off by default, each with a confirmation prompt:
-cancel a job, trigger a checkpoint or savepoint, stop with savepoint, rescale, trigger a
-flame graph or profiler run, submit a jar.
+Behind `--allow-actions`, each with a typed confirmation. The [design](docs/design/actions.ko.md),
+in Korean, holds the safety requirements and what was measured. One stage at a time:
+
+1. Trigger a checkpoint, with everything that keeps an action from going wrong. Done.
+2. Take a savepoint.
+3. Stop with savepoint.
+4. Cancel a job.
+5. Rescale, for the Adaptive Scheduler.
+
+Not planned: submitting and deleting jars, shutting down the cluster, deleting savepoints.

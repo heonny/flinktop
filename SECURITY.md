@@ -13,7 +13,15 @@ to reproduce it.
 
 ## What flinktop does and does not protect
 
-- It sends only HTTP GET requests, to the address given with `--url`. It writes no files.
+- Without `--allow-actions` it sends only HTTP GET requests. It connects only to the address
+  given with `--url`, and writes no files.
+- With `--allow-actions` it can also send requests that change the cluster, each after a
+  typed confirmation. That protects against mistakes, not against people: whoever reaches
+  the REST API can send the same requests without flinktop. Restrict who reaches it, for
+  example with `security.ssl.rest.authentication-enabled`. Flink's `web.cancel.enable:
+  false` is no protection either; Flink 2.0 and 2.3 still cancel a job on request.
+- Do not combine `--allow-actions` with `--insecure` on a network you do not trust. Someone
+  in between could show you another job than the one the request reaches.
 - Over `http://`, whatever it reads, such as logs, crosses the network in clear text. Use
   HTTPS, run it on a cluster node, or go through an SSH tunnel.
 - Over `https://`, it trusts the public certificate authorities, or only those in

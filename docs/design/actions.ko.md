@@ -1,0 +1,216 @@
+# 쓰기 기능 설계
+
+상태: 다섯 단계 모두 승인. 1단계를 구현했습니다. 2단계부터는 단계마다 따로 승인받아 진행합니다.
+
+flinktop에 클러스터를 바꾸는 기능을 넣되, 켜지 않은 사용자에게는 지금과 똑같은 읽기 전용 도구로 남깁니다.
+한 번에 넣지 않고 위험이 낮은 것부터 한 단계씩, 단계마다 따로 승인받아 진행하기를 제안합니다.
+
+| 단계 | 기능 | 잘못됐을 때 |
+|---|---|---|
+| 1 | 안전장치 전체와 checkpoint 실행 | 부하가 늘고, checkpoint 실패가 job 실패로 이어질 수 있음 |
+| 2 | savepoint 생성 | 위와 같고, 저장 공간을 계속 차지함 |
+| 3 | savepoint 후 중지 | 서비스 중단. savepoint에서 다시 시작할 수 있음 |
+| 4 | cancel | 서비스 중단. checkpoint까지 지워지면 상태를 되찾을 수 없음 |
+| 5 | rescale | job 재시작. Adaptive Scheduler에서만 가능 |
+
+jar 업로드와 실행, jar 삭제, 클러스터 종료, savepoint 삭제, `drain`은 넣지 않습니다. jar 실행은 임의 코드
+실행과 같고, 나머지는 얻는 것에 비해 잃을 수 있는 것이 큽니다.
+
+실수 한 번으로 상태를 영영 잃을 수 있으므로 보증 등급은 가장 높은 A로 둡니다. 단계마다 보안 검토, 독립 감사,
+사람의 리뷰를 모두 거쳐야 릴리즈할 수 있습니다.
+
+## 측정한 사실
+
+2026-12-26에 Flink 2.0과 2.3 임시 클러스터에서 `StateMachineExample`로 확인했습니다. 기본 scheduler가 기준이고,
+Adaptive Scheduler는 2.3에서만 봤습니다.
+
+| 해 본 것 | 결과 | 설계에 주는 의미 |
+|---|---|---|
+| savepoint나 checkpoint 실패 | 접수는 `202`, 상태 조회는 `COMPLETED`. 원인은 savepoint가 `failure-cause`, checkpoint가 `failureCause`에 담김 | 둘 다 성공의 증거가 아님 |
+| 2.0에서 savepoint 요청 | operator가 state를 저장하다 `UnsupportedOperationException: Not supported yet`으로 실패하고 job이 재시작 | savepoint도 무해한 동작이 아님 |
+| 같은 `triggerId`로 연달아 세 번 요청 | savepoint는 하나만 생김 | 중복을 막는 열쇠로 쓸 수 있음. 시간이 지났거나 JobManager가 바뀐 뒤는 미확인 |
+| 다른 `triggerId`로 중지를 두 번 요청 | 2.3에서 첫 요청은 실패로, 둘째는 성공으로 나오고 job은 `FINISHED` | 실패 응답만 보고 job이 살아 있다고 말하면 안 됨 |
+| 중지 직후 cancel | 중지는 실패하고 job은 `CANCELED` | cancel이 진행 중인 savepoint를 없앰 |
+| TaskManager와 공유하지 않는 경로로 중지를 한 번 요청 | 2.3에서 경로가 나오고 job은 `FINISHED` | Flink가 성공이라 해도 다시 시작할 수 있다는 보장은 아님 |
+| 중지를 연달아 세 번, `triggerId` 두 개로 요청 | 2.3에서 한 번 job이 `FAILED`로 끝남. 원인은 분리하지 못함 | 중지 실패가 job을 살려 둔다는 보장이 없음 |
+| cancel | 기본 설정에서 마지막 checkpoint가 디스크에서 사라짐. `RETAIN_ON_CANCELLATION`이면 남음 | 확인 창에서 가장 먼저 알려야 함 |
+| cancel 뒤 상태 조회 | 약 3초 동안 계속 `RUNNING` | 그동안 다시 누르게 유도하면 안 됨 |
+| `web.cancel.enable: false`에서 cancel 요청 | `202`를 받고 실제로 취소됨 | Flink는 이 설정을 API에서 막지 않으므로 flinktop이 지켜야 함 |
+| savepoint 경로 설정이 없음 | `400` | 요청하기 전에 알려 줄 수 있음 |
+| Adaptive가 아닌 job에 rescale 정보 조회 | `500` | `/config`의 `web-rescale`이 켜진 때만 조회 |
+| 일부 vertex만 담은 rescale | `400` | 모든 vertex를 함께 보내야 함 |
+
+## 안전 요구사항
+
+### 켜기
+
+- **R1 기본은 읽기 전용.** `--allow-actions`로 시작했을 때만 쓰기 기능이 있습니다. 환경 변수나 화면 안에서
+  켜는 방법은 두지 않습니다. 셸 설정에 남아 다른 클러스터에 적용되는 일을 막기 위해서입니다.
+- **R2 주소 명시.** `--allow-actions`는 `--url`을 직접 적었을 때만 받습니다. port-forward 착각까지 막지는
+  못하므로, 클러스터를 구분하는 일은 R9와 R11이 맡습니다.
+- **R3 구조로 분리.** 쓰기 요청을 보낼 수 있는 타입을 따로 두고, 옵션이 있을 때만 만듭니다. 지금의 `Client`는
+  GET만 할 수 있는 상태로 둡니다.
+- **R4 항상 보이는 표시.** 켜져 있으면 모든 화면의 header에 `ACTIONS ON`과 클러스터 주소가 나옵니다.
+
+flinktop의 읽기 전용은 실수를 막을 뿐 권한 통제가 아닙니다. REST 주소에 접근할 수 있는 사람은 누구나 같은
+요청을 보낼 수 있습니다. 이 점을 SECURITY에 적습니다.
+
+### 대상 고르기
+
+- **R5 job 화면에서만.** `x`를 누르면 동작 메뉴가 열립니다. Jobs 목록에는 두지 않습니다. 목록은 갱신되며
+  순서가 바뀌어 엉뚱한 행을 고를 수 있습니다. 동작마다 단축키를 두지도 않습니다.
+- **R6 대상 고정.** 메뉴를 여는 순간의 job ID, 이름, 시작 시각을 고정합니다. 화면이 갱신돼도 바뀌지 않습니다.
+- **R7 보내기 직전 재확인.** job, checkpoint, 보존 설정을 다시 조회합니다. 이름이나 시작 시각이 달라졌거나,
+  그 동작을 할 수 없는 상태가 됐거나, 조회에 실패하면 보내지 않고 끝냅니다. 확인 창에 보여 준 다른 내용이
+  달라졌으면 새 내용으로 다시 확인받습니다. 조회
+  값이 몇 초 늦을 수 있어 이 확인이 경쟁 상황을 모두 막지는 못합니다.
+- **R8 제공 조건.** `/config`의 `web-cancel`이 꺼져 있으면 cancel과 중지를, `web-rescale`이 꺼져 있으면
+  rescale을 제공하지 않고 이유를 보여 줍니다. `/config`를 읽지 못해도 제공하지 않습니다. batch job에는 진행한
+  작업을 잃는다는 경고와 함께 cancel만 제공합니다. checkpoint가 꺼진 job에는 state가 빈 채 재시작할 수 있는
+  rescale을 제공하지 않습니다.
+
+### 확인 받기
+
+- **R9 직접 입력.** 중지, cancel, rescale은 job ID 앞 6자를 입력하고 `Enter`를 눌러야 보냅니다. checkpoint와
+  savepoint는 `yes`를 입력합니다. `y` 하나로 실행되는 동작은 없습니다. 앞 6자가 모두 `0`이면 여러 클러스터의
+  job ID가 같을 수 있으므로 job 이름을 입력받습니다.
+- **R10 새는 입력 차단.** bracketed paste를 켜서 붙여넣기를 구별하고 무시합니다. Windows처럼 구별할 수 없는
+  곳에서도 막도록, 여러 키가 한꺼번에 도착하면 모두 버립니다. 확인 창이 열리기 전에 쌓인
+  입력을 버리고, 열린 뒤에도 잠시 입력을 받지 않습니다. SSH에서 늦게 도착하는 키까지 막기 위해서입니다.
+  터미널이 작아 질문 전체가 보이지 않으면 입력을 받지 않습니다.
+- **R11 결과를 먼저 설명.** 확인 창은 주소, 클러스터 식별자, job 이름, 상태와 함께 그 job에 실제로 일어날 일을
+  알려 줍니다. 필요한 값을 읽지 못했으면 안전하다고 추정하지 않고 모른다고 적습니다. 다음은 반드시 경고합니다.
+  - cancel로 지워질 checkpoint와 그 나이
+  - 다른 사람이나 배포 도구가 시작한 것까지 포함해, 지금 진행 중인 savepoint
+  - job이 복원에 쓴 savepoint나 checkpoint. 복원 방식에 따라 함께 지워질 수 있음
+  - `file:`로 시작하는 저장 경로. 그 장비의 디스크에만 있을 수 있음
+
+```text
+┌ Cancel job ────────────────────────────────────────────────────────┐
+│ http://flink.example:8081   cluster orders-prod                    │
+│ orders-enrichment   RUNNING for 12d   3f9a1c…                      │
+│                                                                    │
+│ The job stops now, without a savepoint.                            │
+│ Its checkpoints will be DELETED. The latest, 41, is 32s old.       │
+│ To be able to resume, use "Stop with savepoint" instead.           │
+│                                                                    │
+│ Type 3f9a1c to cancel this job: _                                  │
+└ esc leaves the job running ────────────────────────────────────────┘
+```
+
+### 보내기
+
+- **R12 자동 재시도 없음.** 쓰기 요청은 한 번만 보내고 redirect를 따라가지 않습니다. 환경 변수로 설정된 proxy도
+  쓰지 않습니다. 쓰기 요청마다 새 연결을 씁니다.
+- **R13 추적 번호를 먼저 정함.** `triggerId`는 flinktop이 무작위로 만들고, 보내기 전에 화면에 보여 줍니다.
+  응답을 받지 못해도 이 번호로 조회합니다. `404`는 접수되지 않았다는 증거로 보지 않습니다. JobManager가 바뀌었을
+  수 있기 때문입니다. cancel에는 번호가 없으므로 job 상태로 확인합니다.
+- **R14 job마다 하나씩.** 진행 중이거나 결과가 `unknown`인 동작이 있으면 같은 job에 새 동작을 받지 않습니다.
+  `unknown`인 동작은 같은 `triggerId`로만 다시 보낼 수 있습니다. 확인하는 사이에 먼저 보낸 것의 결과가 나오면
+  다시 보내지 않습니다. 같은 job인지는 ID, 이름, 시작 시각으로 판단합니다. 예외는 cancel입니다. 멈춘 savepoint 때문에 job을
+  내리지 못하면 안 되므로 허용하되, 진행 중인 savepoint가 있으면 그것을 잃는다는 확인을 한 번 더 받습니다.
+
+### 결과 알리기
+
+- **R15 증거가 있을 때만 성공.** 아래 조건을 모두 만족해야 성공이라고 표시합니다.
+
+| 동작 | 성공 조건 |
+|---|---|
+| checkpoint | `failure-cause`가 없고 `checkpointId`가 있음 |
+| savepoint | `failure-cause`가 없고 `location`이 있음 |
+| 중지 | `location`이 있고 job이 `FINISHED`. 다시 시작할 수 있다고는 말하지 않음 |
+| cancel | job이 `CANCELED` |
+| rescale | 병렬도가 실제로 목표값으로 바뀌고 job이 `RUNNING`. 처음부터 범위 안이었다면 바뀐 것이 없다고 표시 |
+
+- **R16 실패와 모름을 구분.** timeout, 연결 끊김, 중간 proxy가 만들 수 있는 `502`와 `504`는 실패가 아니라
+  `unknown`으로 표시하고 조회를 계속합니다. 실패했을 때도 job의 현재 상태를 함께 보여 줍니다.
+- **R17 끝낼 때도 남김.** 진행 중에 `q`나 `Esc`로 종료하려 하면 동작은 클러스터에서 계속된다고 알리고,
+  한 번 더 누르면 종료합니다. `Ctrl-C`는 바로 종료합니다. 종료한 뒤 터미널에
+  이번 실행에서 보낸 동작, job ID, `triggerId`, 결과, savepoint 경로를 출력합니다. 실패했다면 원문 전체를
+  출력합니다. 이미 만들어진 savepoint 경로가 그 안에만 있을 수 있습니다. 파일은 쓰지 않습니다.
+
+## 코드 구조
+
+- `src/actions.rs`: 요청을 보내는 `Actions`와 결과 판정. 옵션이 있을 때만 만들어 별도 스레드에서 실행하므로
+  화면 갱신과 서로 막지 않습니다.
+- `src/actions/confirm.rs`: 메뉴와 확인 창의 상태. 고정한 대상과 입력만 다루며 요청을 직접 보내지 못합니다.
+- `src/actions/desk.rs`: job마다 하나라는 잠금, 보낸 동작의 기록, 종료할 때의 출력.
+- `src/ui/actions.rs`: 그리기.
+- 확인이 끝나야 만들 수 있는 `Confirmed` 값을 `Actions`가 인자로 받습니다. 이 타입은 `confirm.rs`에 두고
+  필드를 공개하지 않아, 다른 곳에서는 만들 수 없게 합니다.
+
+`Client`에 쓰기 메서드를 더하는 방법이 코드는 더 적습니다. 하지만 읽기 전용이라는 보장을 매번 리뷰로 확인해야
+하므로 택하지 않았습니다.
+
+## 구현하며 정한 것
+
+요구사항에 없던 동작입니다. 바꾸고 싶은 것이 있으면 알려 주세요.
+
+- 결과는 처음 10번은 1초마다, 그다음에는 15초마다 끝날 때까지 조회합니다. Flink 2.0이 모르는 번호를 물을 때마다
+  ERROR를 남기기 때문입니다.
+- `unknown`은 저절로 풀리지 않습니다. 기록은 메모리에만 있어 flinktop을 다시 시작하면 잠금도 사라집니다.
+- `408`을 뺀 `3xx`와 `4xx`는 거절로 보고 아무 일도 없었다고 판단합니다. 다시 보낸 요청이 거절되면 처음 것이
+  실행됐을 수 있으므로 `unknown`으로 둡니다.
+- checkpoint는 `RUNNING`인 streaming job에서 주기적 checkpoint가 켜져 있을 때만 제공하고, job에 설정된 종류로
+  실행합니다.
+- 클러스터 식별자는 Kubernetes, YARN, HA 설정 순으로 찾습니다. 읽지 못하면 모른다고 표시하고 진행을 허용합니다.
+- 확인 창은 질문이 보인 뒤 0.5초 동안 입력을 받지 않습니다. 요청의 timeout은 10초이고, 갱신 주기가 더 길면 그
+  값을 씁니다.
+- job 화면에는 그 job에 보낸 최신 동작 하나의 결과만 보이고, 실패 원인은 마지막 `Caused by`만 보입니다. 전체는
+  종료할 때 출력합니다. `SIGTERM`이나 터미널이 닫혀 끝나면 출력하지 못합니다.
+- 다시 보낸 뒤에도 먼저 보낸 요청의 조회는 계속합니다. 먼저 끝을 알아낸 쪽의 결과를 씁니다.
+- 종료 경고는 다른 키를 누르면 사라지고 처음부터 다시 묻습니다.
+- `--insecure`와 함께 쓰는 것을 막지 않고 SECURITY에서 경고합니다.
+- `--url`에 넣은 사용자 이름과 비밀번호는 화면에 보이지 않습니다.
+
+## 검증 계획
+
+요구사항마다 테스트를 하나 이상 연결하고, 아래 대응표에 적습니다. 특히 다음을 확인합니다.
+
+- 옵션 없이 모든 키를 눌러도 서버가 받은 요청이 GET뿐인지
+- 입력이 틀리거나, 상태가 바뀌거나, 조회가 실패하면 요청이 0건인지
+- 응답 직전에 연결을 끊어도 요청이 정확히 1건이고 `unknown`으로 나오는지
+- `202` 뒤의 `failure-cause`를 성공으로 표시하지 않는지
+- Flink 2.0부터 2.3까지 실제로 실행한 결과가 화면과 맞는지
+
+실제 쓰기 테스트는 스크립트가 직접 띄운 임시 클러스터에서만 돌리고, 주소를 인자로 받지 않게 합니다. 실수로 진짜
+클러스터를 가리킬 수 없게 하기 위해서입니다.
+
+### 1단계 대응표
+
+`smoke`는 `tools/smoke-actions.sh`이고, 나머지는 `cargo test`의 테스트 이름입니다. 2026-12-26에 안전장치를 하나씩
+없애 테스트가 실패하는지 감사했고, 그때 드러난 공백을 채웠습니다.
+
+| 요구사항 | 확인 |
+|---|---|
+| R1, R2 | `actions_need_the_flag_and_an_address_given_with_it`, smoke의 "nothing is sent without the flag" |
+| R3 | `the_dialog_opens_only_on_a_job_and_with_the_flag` |
+| R4 | smoke의 "the header says so in the list too" |
+| R5 | `the_dialog_opens_only_on_a_job_and_with_the_flag`, smoke의 목록 화면 확인 |
+| R6, R7 | `sends_nothing_when_the_second_look_fails_or_finds_another_job`, `asks_again_when_the_job_changed_after_the_answer` |
+| R8 | `offers_a_checkpoint_only_where_one_can_be_taken`, `unreadable_checkpoint_settings_are_not_taken_for_a_value` |
+| R9 | `sends_only_after_the_whole_word_and_a_second_look` |
+| R10 | `ignores_what_was_typed_before_the_question_could_be_read`, `takes_no_answer_to_a_question_that_was_not_on_the_screen`, `keys_that_arrive_together_do_not_count`, smoke의 붙여넣기 |
+| R11 | `the_question_names_the_target_and_what_can_go_wrong`, `names_the_cluster_by_what_runs_it` |
+| R12 | `a_lost_answer_is_unknown_and_the_request_is_not_repeated`, `goes_straight_to_the_confirmed_address_on_a_new_connection`, `takes_no_proxy_from_the_environment` |
+| R13 | `asks_about_the_very_id_it_sent_until_the_end_is_known`, `trigger_ids_have_the_form_flink_expects_and_differ` |
+| R14 | `a_running_action_locks_its_job`, `an_unanswered_request_is_only_repeated_under_its_own_id`, `does_not_send_while_another_action_started_meanwhile` |
+| R15 | `success_needs_a_checkpoint_id`, `a_failure_that_flink_calls_completed_is_a_failure` |
+| R16 | `tells_a_refusal_from_an_answer_that_proves_nothing`, `says_what_became_of_each_action`, `an_unknown_outcome_does_not_look_like_a_failure` |
+| R17 | `quitting_with_an_open_action_takes_two_requests_and_leaves_a_trace`, smoke의 종료 확인 |
+
+## 아직 확인하지 못한 것
+
+- 상태 조회가 3초 늦는 이유. `web.refresh-interval`의 기본값과 같아 REST cache로 추정합니다.
+- JobManager가 재시작된 뒤 `triggerId` 조회가 어떻게 답하는지, job의 시작 시각이 바뀌어 잠금이 풀리는지. 3단계 전에 측정합니다.
+- YARN과 Kubernetes, application mode에서 중지나 cancel 뒤 클러스터가 함께 내려갈 때의 응답. 3단계 전에
+  측정합니다.
+- 2.1과 2.2의 쓰기 동작
+- `CLAIM`으로 복원한 job을 cancel하면 원래 savepoint가 지워지는지. 4단계 전에 측정합니다.
+- 중지가 도중에 실패해 job이 `FAILED`가 되는 조건
+- rescale을 동시에 두 사람이 요청할 때의 결과와, checkpoint가 꺼진 job의 state. 5단계 전에 측정합니다.
+
+## 정한 것
+
+1. 범위와 순서: 다섯 단계 모두, 위 순서대로.
+2. 확인 방식: 중지, cancel, rescale은 job ID 앞 6자. checkpoint와 savepoint는 `yes`.
