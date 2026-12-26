@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer};
 
-use super::{Client, Metric, VertexTotals};
+use super::{CheckpointSubtasks, Client, Metric, OpenCheckpoint, VertexTotals};
 
 /// Tabs of the panel under the vertex table, in the order `[` and `]` walk them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,11 +48,19 @@ impl VertexTab {
     }
 }
 
+/// What a panel shows about a vertex.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanelTab {
+    Vertex(VertexTab),
+    /// The vertex's subtasks in the checkpoint with this id.
+    Checkpoint(u64),
+}
+
 /// The vertex and tab whose data the poller loads for the panel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PanelWatch {
     pub vertex_id: String,
-    pub tab: VertexTab,
+    pub tab: PanelTab,
 }
 
 pub struct LoadedPanel {
@@ -66,6 +75,7 @@ pub enum PanelData {
     Watermarks(Vec<SubtaskWatermark>),
     Accumulators(Accumulators),
     Timeline(SubtaskTimes),
+    Checkpoint(Arc<CheckpointSubtasks>),
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -232,9 +242,17 @@ impl Client {
         &self,
         jid: &str,
         watch: &PanelWatch,
+        open_checkpoint: &mut OpenCheckpoint,
     ) -> Option<anyhow::Result<PanelData>> {
         let vertex = format!("/jobs/{jid}/vertices/{}", watch.vertex_id);
-        Some(match watch.tab {
+        let tab = match watch.tab {
+            PanelTab::Vertex(tab) => tab,
+            PanelTab::Checkpoint(id) => {
+                let subtasks = self.checkpoint_subtasks(jid, id, &watch.vertex_id, open_checkpoint);
+                return Some(subtasks.map(PanelData::Checkpoint));
+            }
+        };
+        Some(match tab {
             VertexTab::Detail => return None,
             VertexTab::SubTasks => self
                 .get::<VertexSubtasks>(&vertex)

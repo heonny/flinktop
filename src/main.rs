@@ -16,8 +16,8 @@ use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers
 use ratatui::widgets::TableState;
 
 use api::{
-    CheckpointEntry, Client, ExceptionEntry, Focus, Job, JobCache, JobSection, Node, PanelWatch,
-    Snapshot, Vertex, VertexTab, Watch, WatchedJob,
+    CheckpointEntry, Client, ExceptionEntry, Focus, Job, JobCache, JobSection, Node, PanelTab,
+    PanelWatch, Snapshot, Vertex, VertexTab, Watch, WatchedJob,
 };
 use diagnosis::{ClusterDiagnosis, Diagnosis};
 use node::{FetchRequest, Fetched, KeyOutcome, NodeView};
@@ -52,6 +52,13 @@ const PANEL_SCROLL_STEP: u16 = 5;
 enum PollerCommand {
     RefreshNow,
     Focus(Focus),
+}
+
+/// What the Checkpoints section shows under its summary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckpointTab {
+    History,
+    Configuration,
 }
 
 pub enum View {
@@ -91,11 +98,14 @@ pub struct App {
     pub cluster_table: TableState,
     /// Selection in whichever table the open detail section shows.
     pub detail_table: TableState,
-    /// First visible line of the panel under the vertex table; back to the top whenever
-    /// a key moves the panel to another vertex or tab.
+    /// First visible line of the open panel or text page; back to the top whenever a key
+    /// moves to another row, tab or section.
     pub panel_scroll: u16,
     /// Tab of the panel under the vertex table; kept across jobs and sections.
     pub vertex_tab: VertexTab,
+    pub checkpoint_tab: CheckpointTab,
+    /// The checkpoint just closed, to select again once the history has loaded.
+    closed_checkpoint: Option<u64>,
     /// Of the job opened last; `None` until it has loaded, and once it finished or was
     /// canceled.
     pub diagnosis: Option<Diagnosis>,
@@ -139,6 +149,7 @@ impl App {
     fn open(&mut self, watch: Watch) {
         self.detail_table.select(Some(0));
         self.panel_scroll = 0;
+        self.closed_checkpoint = None;
         // Continues from the Jobs view's scan. Other time away from the job was not
         // observed, so waits start over.
         if !matches!(&self.view, View::JobDetail(old) if old.jid == watch.jid) {
@@ -238,6 +249,17 @@ impl App {
         }
     }
 
+    /// Whether the section is text to scroll, with no rows to select.
+    fn is_text(&self, section: JobSection) -> bool {
+        match section {
+            JobSection::Diagnosis | JobSection::Configuration | JobSection::Accumulators => true,
+            JobSection::Checkpoints => self.checkpoint_tab == CheckpointTab::Configuration,
+            JobSection::Vertices | JobSection::CheckpointDetail(_) | JobSection::Exceptions => {
+                false
+            }
+        }
+    }
+
     /// What the poller should load for the current view and selection.
     fn focus(&self) -> Focus {
         match &self.view {
@@ -247,22 +269,45 @@ impl App {
         }
     }
 
+    fn open_selected_checkpoint(&mut self) {
+        let watched = watched_for(&self.view, self.snapshot.as_ref());
+        let selected = self.detail_table.selected();
+        if let Some(watched) = watched
+            && let Some(entry) = selected.and_then(|row| checkpoint_history(watched).get(row))
+        {
+            let watch = Watch {
+                jid: watched.watch.jid.clone(),
+                section: JobSection::CheckpointDetail(entry.id),
+            };
+            self.open(watch);
+        }
+    }
+
+    fn close_checkpoint(&mut self, jid: String, id: u64) {
+        self.open(Watch {
+            jid,
+            section: JobSection::Checkpoints,
+        });
+        self.closed_checkpoint = Some(id);
+    }
+
     /// The selected vertex is known only once the job has loaded, so this stays `None`
     /// until a snapshot carries the open job's vertices.
     fn panel_watch(&self) -> Option<PanelWatch> {
-        if self.vertex_tab == VertexTab::Detail {
-            return None;
-        }
         let watched = watched_for(&self.view, self.snapshot.as_ref())?;
-        if watched.watch.section != JobSection::Vertices {
-            return None;
-        }
-        let vertices = &watched.loaded.as_ref().ok()?.detail.vertices;
-        let vertex = vertices.get(self.detail_table.selected()?)?;
-        Some(PanelWatch {
-            vertex_id: vertex.id.clone(),
-            tab: self.vertex_tab,
-        })
+        let tab = match watched.watch.section {
+            JobSection::Vertices if self.vertex_tab != VertexTab::Detail => {
+                PanelTab::Vertex(self.vertex_tab)
+            }
+            JobSection::CheckpointDetail(id) => PanelTab::Checkpoint(id),
+            _ => return None,
+        };
+        let vertex_ids = match tab {
+            PanelTab::Vertex(_) => vertex_ids(Some(watched)),
+            PanelTab::Checkpoint(_) => operator_ids(Some(watched)),
+        };
+        let vertex_id = vertex_ids.into_iter().nth(self.detail_table.selected()?)?;
+        Some(PanelWatch { vertex_id, tab })
     }
 
     fn apply(&mut self, result: PollResult) {
@@ -349,17 +394,28 @@ impl App {
         }
     }
 
-    fn detail_selection_after(&self, snapshot: &Snapshot) -> Option<usize> {
+    fn detail_selection_after(&mut self, snapshot: &Snapshot) -> Option<usize> {
         let selected = self.detail_table.selected();
         let Some(new) = watched_for(&self.view, Some(snapshot)) else {
             return selected;
         };
+        if new.watch.section == JobSection::Checkpoints
+            && let history = checkpoint_history(new)
+            && !history.is_empty()
+            && let Some(closed) = self.closed_checkpoint.take()
+        {
+            let row = history.iter().position(|entry| entry.id == closed);
+            return Some(row.unwrap_or(0));
+        }
         let old = watched_for(&self.view, self.snapshot.as_ref());
         let (old_rows, new_rows) = match new.watch.section {
             JobSection::Vertices => (vertex_ids(old), vertex_ids(Some(new))),
             JobSection::Checkpoints => (checkpoint_ids(old), checkpoint_ids(Some(new))),
+            JobSection::CheckpointDetail(_) => (operator_ids(old), operator_ids(Some(new))),
             JobSection::Exceptions => (exception_ids(old), exception_ids(Some(new))),
-            JobSection::Diagnosis => return selected,
+            JobSection::Diagnosis | JobSection::Configuration | JobSection::Accumulators => {
+                return selected;
+            }
         };
         // A failed refresh carries no rows; keep the selection for when data returns.
         if new_rows.is_empty() {
@@ -396,15 +452,30 @@ fn vertex_ids(watched: Option<&WatchedJob>) -> Vec<String> {
     vertices.iter().map(|v| v.id.clone()).collect()
 }
 
-fn checkpoint_ids(watched: Option<&WatchedJob>) -> Vec<String> {
-    let history: &[CheckpointEntry] = match watched.map(|w| &w.loaded) {
-        Some(Ok(loaded)) => match &loaded.checkpoints {
-            Some(Ok(checkpoints)) => &checkpoints.stats.history,
-            _ => &[],
-        },
+fn checkpoint_history(watched: &WatchedJob) -> &[CheckpointEntry] {
+    match watched.loaded.as_ref().map(|loaded| &loaded.checkpoints) {
+        Ok(Some(Ok(checkpoints))) => &checkpoints.stats.history,
         _ => &[],
-    };
+    }
+}
+
+fn checkpoint_ids(watched: Option<&WatchedJob>) -> Vec<String> {
+    let history = watched.map_or(&[][..], checkpoint_history);
     history.iter().map(|entry| entry.id.to_string()).collect()
+}
+
+/// Vertex ids of the open checkpoint's operator rows.
+fn operator_ids(watched: Option<&WatchedJob>) -> Vec<String> {
+    let Some(Ok(loaded)) = watched.map(|w| &w.loaded) else {
+        return Vec::new();
+    };
+    let Some(Ok(checkpoint)) = &loaded.checkpoint else {
+        return Vec::new();
+    };
+    checkpoint
+        .operators(&loaded.detail)
+        .map(|(_, vertex, _)| vertex.id.clone())
+        .collect()
 }
 
 /// A failure has no id of its own; its time and task tell it apart from the others.
@@ -459,6 +530,8 @@ fn main() -> anyhow::Result<()> {
         detail_table: TableState::default(),
         panel_scroll: 0,
         vertex_tab: VertexTab::Detail,
+        checkpoint_tab: CheckpointTab::History,
+        closed_checkpoint: None,
         diagnosis: None,
         cluster_diagnosis: ClusterDiagnosis::default(),
         scanned_jobs: BTreeMap::new(),
@@ -632,23 +705,63 @@ fn run(
                 }
             }
             (
+                View::JobDetail(Watch {
+                    jid,
+                    section: JobSection::CheckpointDetail(id),
+                }),
+                KeyCode::Esc | KeyCode::Backspace | KeyCode::Left | KeyCode::Char('h'),
+            ) => {
+                let (jid, id) = (jid.clone(), *id);
+                app.close_checkpoint(jid, id);
+            }
+            (
                 View::JobDetail(_),
                 KeyCode::Esc | KeyCode::Backspace | KeyCode::Left | KeyCode::Char('h'),
             ) => app.view = View::Jobs,
             (
                 View::JobDetail(Watch {
-                    section: JobSection::Diagnosis,
+                    section: JobSection::Checkpoints,
                     ..
                 }),
-                KeyCode::Down | KeyCode::Char('j'),
-            ) => app.panel_scroll = app.panel_scroll.saturating_add(1),
+                KeyCode::Enter | KeyCode::Right | KeyCode::Char('l'),
+            ) if app.checkpoint_tab == CheckpointTab::History => app.open_selected_checkpoint(),
             (
                 View::JobDetail(Watch {
-                    section: JobSection::Diagnosis,
+                    section: JobSection::Checkpoints,
                     ..
                 }),
-                KeyCode::Up | KeyCode::Char('k'),
-            ) => app.panel_scroll = app.panel_scroll.saturating_sub(1),
+                KeyCode::Char('[' | ']'),
+            ) => {
+                app.checkpoint_tab = match app.checkpoint_tab {
+                    CheckpointTab::History => CheckpointTab::Configuration,
+                    CheckpointTab::Configuration => CheckpointTab::History,
+                };
+                app.panel_scroll = 0;
+            }
+            (
+                View::JobDetail(Watch {
+                    jid,
+                    section: section @ (JobSection::Configuration | JobSection::Accumulators),
+                }),
+                KeyCode::Char('[' | ']'),
+            ) => {
+                let section = match section {
+                    JobSection::Configuration => JobSection::Accumulators,
+                    _ => JobSection::Configuration,
+                };
+                let jid = jid.clone();
+                app.open(Watch { jid, section });
+            }
+            (View::JobDetail(watch), KeyCode::Down | KeyCode::Char('j'))
+                if app.is_text(watch.section) =>
+            {
+                app.panel_scroll = app.panel_scroll.saturating_add(1);
+            }
+            (View::JobDetail(watch), KeyCode::Up | KeyCode::Char('k'))
+                if app.is_text(watch.section) =>
+            {
+                app.panel_scroll = app.panel_scroll.saturating_sub(1);
+            }
             (View::JobDetail(_), KeyCode::Down | KeyCode::Char('j')) => {
                 app.detail_table.select_next();
                 app.panel_scroll = 0;
@@ -673,16 +786,23 @@ fn run(
                 app.vertex_tab = app.vertex_tab.step(bracket == ']');
                 app.panel_scroll = 0;
             }
-            (View::JobDetail(watch), KeyCode::Tab | KeyCode::Char('1'..='4')) => {
+            (View::JobDetail(watch), KeyCode::Tab | KeyCode::Char('1'..='5')) => {
                 let section = match (key.code, watch.section) {
                     (KeyCode::Char('1'), _) => JobSection::Vertices,
                     (KeyCode::Char('2'), _) => JobSection::Checkpoints,
                     (KeyCode::Char('3'), _) => JobSection::Exceptions,
                     (KeyCode::Char('4'), _) => JobSection::Diagnosis,
+                    (KeyCode::Char('5'), JobSection::Accumulators) => JobSection::Accumulators,
+                    (KeyCode::Char('5'), _) => JobSection::Configuration,
                     (_, JobSection::Vertices) => JobSection::Checkpoints,
-                    (_, JobSection::Checkpoints) => JobSection::Exceptions,
+                    (_, JobSection::Checkpoints | JobSection::CheckpointDetail(_)) => {
+                        JobSection::Exceptions
+                    }
                     (_, JobSection::Exceptions) => JobSection::Diagnosis,
-                    (_, JobSection::Diagnosis) => JobSection::Vertices,
+                    (_, JobSection::Diagnosis) => JobSection::Configuration,
+                    (_, JobSection::Configuration | JobSection::Accumulators) => {
+                        JobSection::Vertices
+                    }
                 };
                 if section != watch.section {
                     let jid = watch.jid.clone();
@@ -712,6 +832,8 @@ mod tests {
             detail_table: TableState::default(),
             panel_scroll: 0,
             vertex_tab: VertexTab::Detail,
+            checkpoint_tab: CheckpointTab::History,
+            closed_checkpoint: None,
             diagnosis: None,
             cluster_diagnosis: ClusterDiagnosis::default(),
             scanned_jobs: BTreeMap::new(),
@@ -733,6 +855,8 @@ mod tests {
                     },
                     panel: None,
                     checkpoints: None,
+                    checkpoint: None,
+                    page: None,
                     exceptions: None,
                 }),
                 watch,
@@ -878,6 +1002,90 @@ mod tests {
 
         let job = &app.snapshot.as_ref().unwrap().jobs[0];
         assert!(app.scan_of(job).unwrap().is_failing);
+    }
+
+    fn checkpoints(ids: &[u64]) -> Snapshot {
+        let mut opened = snapshot(
+            None,
+            Some((
+                Watch {
+                    jid: "a".into(),
+                    section: JobSection::Checkpoints,
+                },
+                "RUNNING",
+            )),
+        );
+        let mut loaded = api::Checkpoints::default();
+        loaded.stats.history = ids
+            .iter()
+            .map(|id| CheckpointEntry {
+                id: *id,
+                ..Default::default()
+            })
+            .collect();
+        let job = opened.watched.as_mut().unwrap().loaded.as_mut().unwrap();
+        job.checkpoints = Some(Ok(loaded.into()));
+        opened
+    }
+
+    #[test]
+    fn closing_a_checkpoint_selects_it_again_although_the_rows_moved() {
+        let mut app = app();
+        app.open(Watch {
+            jid: "a".into(),
+            section: JobSection::Checkpoints,
+        });
+        app.apply(Ok(checkpoints(&[9, 8, 7])));
+        app.detail_table.select(Some(1));
+        app.open_selected_checkpoint();
+        assert!(matches!(
+            &app.view,
+            View::JobDetail(watch) if watch.section == JobSection::CheckpointDetail(8)
+        ));
+
+        app.close_checkpoint("a".into(), 8);
+        app.apply(Ok(checkpoints(&[11, 10, 9, 8])));
+        assert_eq!(app.detail_table.selected(), Some(3));
+
+        app.close_checkpoint("a".into(), 8);
+        app.apply(Ok(checkpoints(&[30, 29])));
+        assert_eq!(app.detail_table.selected(), Some(0), "Flink dropped it");
+    }
+
+    #[test]
+    fn the_selected_operator_row_decides_whose_subtasks_are_loaded() {
+        let mut app = app();
+        let section = JobSection::CheckpointDetail(8);
+        app.open(Watch {
+            jid: "a".into(),
+            section,
+        });
+        let View::JobDetail(watch) = &app.view else {
+            unreachable!("just opened");
+        };
+        let mut opened = snapshot(None, Some((watch.clone(), "RUNNING")));
+        let job = opened.watched.as_mut().unwrap().loaded.as_mut().unwrap();
+        job.detail.vertices = ["src", "finished", "sink"]
+            .map(|id| Vertex {
+                id: id.into(),
+                ..Default::default()
+            })
+            .into();
+        let mut checkpoint = CheckpointEntry::default();
+        for id in ["sink", "src"] {
+            checkpoint.tasks.insert(id.into(), Default::default());
+        }
+        job.checkpoint = Some(Ok(checkpoint.into()));
+        app.apply(Ok(opened));
+        app.detail_table.select(Some(1));
+
+        assert_eq!(
+            app.panel_watch(),
+            Some(PanelWatch {
+                vertex_id: "sink".into(),
+                tab: PanelTab::Checkpoint(8),
+            })
+        );
     }
 
     #[test]

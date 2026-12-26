@@ -148,7 +148,7 @@ fn push_wrapped(lines: &mut Vec<Line<'static>>, text: &str, width: usize, style:
 
 /// Splits at the display width, mid-word if need be: a stack frame has few spaces to
 /// break at, and an exact row count keeps the scroll range right.
-fn wrap_hard(text: &str, width: usize) -> Vec<String> {
+pub fn wrap_hard(text: &str, width: usize) -> Vec<String> {
     let mut rows = Vec::new();
     let mut row = String::new();
     let mut used = 0;

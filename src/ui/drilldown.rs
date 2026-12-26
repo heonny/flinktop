@@ -11,7 +11,10 @@ use super::{
     backpressure_style, busy_style, clamp_scroll, column_widths, ellipsize, fitted_row, format_ago,
     format_bytes, format_count, format_duration, format_millis, ratio_span, state_style,
 };
-use crate::api::{PanelData, SubtaskTimes, SubtaskWatermark, VertexTotals};
+use crate::api::{
+    CheckpointSubtask, LoadedPanel, PanelData, PanelTab, SubtaskTimes, SubtaskWatermark,
+    VertexTotals,
+};
 
 struct Body<'a> {
     rows: Vec<Row<'a>>,
@@ -20,9 +23,35 @@ struct Body<'a> {
     empty: &'static str,
 }
 
+/// `panel` once it holds the wanted vertex and tab: the snapshot still carries the previous
+/// ones until the poller catches up.
+pub fn render_loaded(
+    frame: &mut Frame,
+    area: Rect,
+    block: Block,
+    (vertex_id, tab): (&str, PanelTab),
+    panel: Option<&LoadedPanel>,
+    scroll: &mut u16,
+) {
+    let loaded = panel.filter(|p| p.watch.tab == tab && p.watch.vertex_id == vertex_id);
+    match loaded.map(|panel| &panel.data) {
+        None => frame.render_widget(Paragraph::new("Loading...").block(block), area),
+        Some(Err(error)) => {
+            let title = match tab {
+                PanelTab::Vertex(tab) => tab.title(),
+                PanelTab::Checkpoint(_) => "the subtasks",
+            };
+            let text = format!("Could not load {title}: {error}").red();
+            let message = Paragraph::new(text).wrap(Wrap { trim: true });
+            frame.render_widget(message.block(block), area);
+        }
+        Some(Ok(data)) => render(frame, area, block, data, scroll),
+    }
+}
+
 /// A panel tab as a table of the vertex's subtasks, or whatever else the tab lists.
 /// No row is selected; `scroll` is the first row on screen.
-pub fn render(frame: &mut Frame, area: Rect, block: Block, data: &PanelData, scroll: &mut u16) {
+fn render(frame: &mut Frame, area: Rect, block: Block, data: &PanelData, scroll: &mut u16) {
     let (header, widths) = layout(data);
     let body = body(data, &column_widths(area, &widths));
     if body.rows.is_empty() {
@@ -45,6 +74,39 @@ pub fn render(frame: &mut Frame, area: Rect, block: Block, data: &PanelData, scr
         .block(block);
     let mut state = TableState::new().with_offset(usize::from(*scroll));
     frame.render_stateful_widget(table, area, &mut state);
+}
+
+fn checkpoint_cells(subtask: &CheckpointSubtask) -> [Span<'static>; 9] {
+    let index = Span::raw(subtask.index.to_string());
+    if !subtask.is_acknowledged() {
+        let blank = || Span::raw("-");
+        return [
+            index,
+            blank(),
+            blank(),
+            blank(),
+            blank(),
+            blank(),
+            blank(),
+            blank(),
+            "not acked".yellow(),
+        ];
+    }
+    [
+        index,
+        format_millis(subtask.end_to_end_duration).into(),
+        format_millis(subtask.start_delay).into(),
+        format_millis(subtask.alignment.duration).into(),
+        format_millis(subtask.checkpoint.sync).into(),
+        format_millis(subtask.checkpoint.asynchronous).into(),
+        format_bytes(subtask.checkpointed_size).into(),
+        format_bytes(subtask.alignment.persisted).into(),
+        match (subtask.aborted, subtask.unaligned_checkpoint) {
+            (true, _) => "aborted".red(),
+            (false, true) => "unaligned".into(),
+            (false, false) => "".into(),
+        },
+    ]
 }
 
 const TRAFFIC_HEADER: [&str; 4] = ["REC IN", "REC OUT", "BYTES IN", "BYTES OUT"];
@@ -77,6 +139,30 @@ fn layout(data: &PanelData) -> (Vec<&'static str>, Vec<Constraint>) {
         PanelData::Accumulators(_) => (
             &["SCOPE", "NAME", "TYPE", "VALUE"],
             &[Length(11), Fill(1), Length(20), Fill(1)],
+        ),
+        PanelData::Checkpoint(_) => (
+            &[
+                "#",
+                "DURATION",
+                "DELAY",
+                "ALIGN",
+                "SYNC",
+                "ASYNC",
+                "SIZE",
+                "PERSISTED",
+                "",
+            ],
+            &[
+                Length(3),
+                Length(8),
+                Length(8),
+                Length(8),
+                Length(7),
+                Length(7),
+                Length(9),
+                Length(9),
+                Fill(1),
+            ],
         ),
         PanelData::Timeline(_) => (
             &["#", "HOST", "TIMELINE", "STARTUP", "DURATION"],
@@ -161,6 +247,15 @@ fn body<'a>(data: &'a PanelData, columns: &[u16]) -> Body<'a> {
                 ])
             }),
             empty: "Flink has no back pressure sample for this vertex.",
+        },
+        PanelData::Checkpoint(checkpoint) => Body {
+            rows: checkpoint
+                .subtasks
+                .iter()
+                .map(|subtask| fitted_row(checkpoint_cells(subtask), columns))
+                .collect(),
+            note: None,
+            empty: "No subtasks.",
         },
         PanelData::Watermarks(watermarks) => watermark_body(watermarks),
         PanelData::Accumulators(accumulators) => {

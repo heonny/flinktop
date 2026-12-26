@@ -777,6 +777,8 @@ mod tests {
             detail,
             panel: None,
             checkpoints: Some(Ok(Arc::new(checkpoints(&[("FAILED", 5, None)])))),
+            checkpoint: None,
+            page: None,
             exceptions: Some(Ok(Arc::default())),
         }
     }

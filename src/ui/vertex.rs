@@ -4,14 +4,14 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Stylize;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph, Wrap};
+use ratatui::widgets::{Block, Paragraph};
 
 use super::{
     MUTED, backpressure_style, busy_style, clamp_scroll, drilldown, ellipsize, format_ago,
-    format_bytes, format_count, format_duration, format_rate, ratio_span, state_style,
+    format_bytes, format_count, format_duration, format_rate, panel_tabs, ratio_span, state_style,
     vertex_label,
 };
-use crate::api::{JobDetail, LoadedPanel, Vertex, VertexTab};
+use crate::api::{JobDetail, LoadedPanel, PanelTab, Vertex, VertexTab};
 
 /// The tallest of the three columns, measured on the lines actually built so a field
 /// added later is scrolled to rather than clipped.
@@ -44,33 +44,14 @@ pub fn render_panel(
         render_detail(frame, area, block, detail, vertex, scroll);
         return;
     }
-    // The snapshot still carries the previous vertex or tab until the poller catches up.
-    let loaded = panel.filter(|panel| panel.watch.tab == tab && panel.watch.vertex_id == vertex.id);
-    match loaded.map(|panel| &panel.data) {
-        None => frame.render_widget(Paragraph::new("Loading...").block(block), area),
-        Some(Err(error)) => {
-            let text = format!("Could not load {}: {error}", tab.title()).red();
-            let message = Paragraph::new(text).wrap(Wrap { trim: true });
-            frame.render_widget(message.block(block), area);
-        }
-        Some(Ok(data)) => drilldown::render(frame, area, block, data, scroll),
-    }
+    let wanted = (vertex.id.as_str(), PanelTab::Vertex(tab));
+    drilldown::render_loaded(frame, area, block, wanted, panel, scroll);
 }
 
 fn tab_bar<'a>(detail: &JobDetail, vertex: &Vertex, selected: VertexTab) -> Line<'a> {
-    let mut spans = vec![Span::raw(format!(
-        " #{} ",
-        vertex_label(detail, &vertex.id)
-    ))];
-    for tab in VertexTab::ALL {
-        spans.push(if tab == selected {
-            tab.title().reversed()
-        } else {
-            tab.title().fg(MUTED)
-        });
-        spans.push(Span::raw(" "));
-    }
-    Line::from(spans)
+    let number = format!(" #{} ", vertex_label(detail, &vertex.id));
+    let tabs = VertexTab::ALL.map(|tab| (tab.title(), tab == selected));
+    panel_tabs(number, &tabs)
 }
 
 /// The selected vertex as the Web Dashboard's vertex Detail tab shows it: operator tree

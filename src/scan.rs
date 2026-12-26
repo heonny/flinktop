@@ -177,6 +177,8 @@ mod tests {
             detail: JobDetail::default(),
             panel: None,
             checkpoints: None,
+            checkpoint: None,
+            page: None,
             exceptions: None,
         }
     }

@@ -1,8 +1,15 @@
+mod checkpoint;
+mod job;
 mod nodes;
 mod vertex;
 
+pub use checkpoint::{CheckpointOperator, CheckpointSubtask, CheckpointSubtasks, OpenCheckpoint};
+pub use job::{ExecutionConfig, JobPage};
 pub use nodes::{LogFile, Node, NodeContent, NodeTab};
-pub use vertex::{LoadedPanel, PanelData, PanelWatch, SubtaskTimes, SubtaskWatermark, VertexTab};
+pub use vertex::{
+    Accumulator, LoadedPanel, PanelData, PanelTab, PanelWatch, SubtaskTimes, SubtaskWatermark,
+    VertexTab,
+};
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -250,6 +257,20 @@ pub struct CheckpointConfig {
     pub tolerable_failed_checkpoints: i64,
     pub state_backend: String,
     pub checkpoint_storage: String,
+    pub aligned_checkpoint_timeout: i64,
+    pub checkpoints_after_tasks_finish: bool,
+    pub externalization: Externalization,
+    pub state_changelog_enabled: bool,
+    pub changelog_periodic_materialization_interval: i64,
+    pub changelog_storage: String,
+}
+
+/// Whether checkpoints outlive the job.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Externalization {
+    pub enabled: bool,
+    pub delete_on_cancellation: bool,
 }
 
 impl CheckpointConfig {
@@ -311,8 +332,13 @@ pub struct CheckpointEntry {
     pub trigger_timestamp: i64,
     pub end_to_end_duration: i64,
     pub checkpointed_size: i64,
+    pub state_size: i64,
+    pub processed_data: i64,
+    pub persisted_data: i64,
     pub num_subtasks: u32,
     pub num_acknowledged_subtasks: u32,
+    /// By vertex id. Empty in the history; only the details of one checkpoint have them.
+    pub tasks: BTreeMap<String, CheckpointOperator>,
     pub failure_message: Option<String>,
     pub external_path: Option<String>,
 }
@@ -473,8 +499,13 @@ impl ExceptionEntry {
 pub enum JobSection {
     Vertices,
     Checkpoints,
+    /// One checkpoint, opened from the Checkpoints section by its id.
+    CheckpointDetail(u64),
     Exceptions,
     Diagnosis,
+    /// With Accumulators, the two pages of the Job section.
+    Configuration,
+    Accumulators,
 }
 
 /// What the poller loads beyond the cluster and job overviews: the data of the open view.
@@ -483,8 +514,8 @@ pub enum Focus {
     /// Nothing beyond the overviews.
     Overview,
     Cluster,
-    /// The job's open section and, under the vertex table, the panel tab that needs
-    /// data of its own.
+    /// The job's open section and, under the vertex or operator table, the panel that
+    /// needs data of its own.
     Job(Watch, Option<PanelWatch>),
 }
 
@@ -551,10 +582,14 @@ pub struct WatchedJob {
 
 pub struct LoadedJob {
     pub detail: JobDetail,
-    /// Of the vertex table, when its open tab needs data of its own.
+    /// Under the vertex or operator table, when it needs data of its own.
     pub panel: Option<LoadedPanel>,
     /// Loaded in every section while the job runs, for the diagnosis.
     pub checkpoints: Option<CheckpointsResult>,
+    /// The one open in detail.
+    pub checkpoint: Option<Result<Arc<CheckpointEntry>, String>>,
+    /// The open page of the Job section.
+    pub page: Option<Result<JobPage, String>>,
     /// Loaded in every section while the job runs or after it failed.
     pub exceptions: Option<ExceptionsResult>,
 }
@@ -569,11 +604,17 @@ pub struct JobCache {
     checkpoints: Cached<Checkpoints>,
     exceptions: Cached<Exceptions>,
     config: Cached<ClusterConfig>,
+    open_checkpoint: OpenCheckpoint,
 }
 
 impl JobCache {
     pub fn clear(&mut self) {
-        *self = Self::default();
+        // The open checkpoint stays: Flink may no longer be able to answer for it, and
+        // what can still change is read anew anyway.
+        *self = Self {
+            open_checkpoint: std::mem::take(&mut self.open_checkpoint),
+            ..Self::default()
+        };
     }
 }
 
@@ -734,17 +775,32 @@ impl Client {
                 let fetch = || self.get(&format!("/jobs/{jid}/exceptions"));
                 cache.exceptions.get_or_fetch(&key, fresh, fetch)
             });
+            let open_checkpoint = &mut cache.open_checkpoint;
+            let checkpoint = match watch.section {
+                JobSection::CheckpointDetail(id) => Some(
+                    self.checkpoint_details(jid, id, open_checkpoint)
+                        .map_err(to_message),
+                ),
+                _ => None,
+            };
             let panel = panel.and_then(|panel| {
-                let data = self.vertex_panel(jid, panel)?.map_err(to_message);
+                let data = self
+                    .vertex_panel(jid, panel, open_checkpoint)?
+                    .map_err(to_message);
                 Some(LoadedPanel {
                     watch: panel.clone(),
                     data,
                 })
             });
+            let page = self
+                .job_page(jid, watch.section)
+                .map(|page| page.map_err(to_message));
             LoadedJob {
                 detail,
+                page,
                 panel,
                 checkpoints,
+                checkpoint,
                 exceptions,
             }
         });
@@ -848,7 +904,7 @@ fn sort_jobs(jobs: &mut [Job]) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -941,8 +997,8 @@ mod tests {
         assert!(checkpoints(i64::MAX, 3).is_enabled());
     }
 
-    /// Answers each request with the body of its path, or 500 for any other path.
-    fn serve(bodies: &'static [(&'static str, &'static str)]) -> Client {
+    /// Answers each request with the body of its path, or 404 for any other path.
+    pub(crate) fn serve(bodies: &'static [(&'static str, &'static str)]) -> Client {
         use std::io::{BufRead, BufReader, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -957,7 +1013,7 @@ mod tests {
                 let status = if body.is_some() {
                     "200 OK"
                 } else {
-                    "500 Error"
+                    "404 Not Found"
                 };
                 let body = body.unwrap_or("{}");
                 write!(

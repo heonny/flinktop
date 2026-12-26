@@ -1,9 +1,12 @@
 mod advice;
+mod checkpoint_detail;
 mod checkpoints;
 mod cluster;
 mod diagnosis;
 mod drilldown;
 mod exceptions;
+mod fields;
+mod job;
 mod node;
 mod vertex;
 
@@ -21,7 +24,7 @@ use crate::api::{
 };
 use crate::diagnosis::{BACKPRESSURE_HIGH, BACKPRESSURE_LOW, BUSY_HIGH, Diagnosis};
 use crate::node::NodeBody;
-use crate::{App, Lang, View, watched_for};
+use crate::{App, CheckpointTab, Lang, View, watched_for};
 use advice::Current;
 use unicode_width::UnicodeWidthChar;
 
@@ -90,7 +93,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 body,
                 watched,
                 (app.diagnosis.as_ref(), loaded_config(snapshot), app.lang),
-                app.vertex_tab,
+                (app.vertex_tab, app.checkpoint_tab),
                 &mut app.detail_table,
                 &mut app.panel_scroll,
             ),
@@ -129,7 +132,7 @@ fn render_job_detail(
     area: Rect,
     watched: &WatchedJob,
     (diagnosis, config, lang): (Option<&Diagnosis>, Option<&ClusterConfig>, Lang),
-    vertex_tab: VertexTab,
+    (vertex_tab, checkpoint_tab): (VertexTab, CheckpointTab),
     selection: &mut TableState,
     panel_scroll: &mut u16,
 ) {
@@ -168,9 +171,10 @@ fn render_job_detail(
     let section = watched.watch.section;
     let tab_index = match section {
         JobSection::Vertices => 0,
-        JobSection::Checkpoints => 1,
+        JobSection::Checkpoints | JobSection::CheckpointDetail(_) => 1,
         JobSection::Exceptions => 2,
         JobSection::Diagnosis => 3,
+        JobSection::Configuration | JobSection::Accumulators => 4,
     };
     frame.render_widget(
         Tabs::new([
@@ -178,6 +182,7 @@ fn render_job_detail(
             Line::from(" 2 Checkpoints "),
             Line::from(" 3 Exceptions "),
             diagnosis::tab_title(diagnosis),
+            Line::from(" 5 Job "),
         ])
         .select(tab_index)
         .highlight_style(Style::new().add_modifier(Modifier::REVERSED)),
@@ -191,9 +196,31 @@ fn render_job_detail(
             render_vertices(frame, content, job, panel, selection, panel_scroll);
         }
         JobSection::Checkpoints => match &loaded.checkpoints {
-            Some(Ok(checkpoints)) => checkpoints::render(frame, content, checkpoints, selection),
+            Some(Ok(checkpoints)) => checkpoints::render(
+                frame,
+                content,
+                checkpoints,
+                checkpoint_tab,
+                selection,
+                panel_scroll,
+            ),
             Some(Err(error)) => frame.render_widget(
                 message(format!("Could not load checkpoints: {error}").red()),
+                content,
+            ),
+            None => frame.render_widget(message("Loading..."), content),
+        },
+        JobSection::CheckpointDetail(id) => match &loaded.checkpoint {
+            Some(Ok(checkpoint)) => checkpoint_detail::render(
+                frame,
+                content,
+                (checkpoint, detail),
+                loaded.panel.as_ref(),
+                selection,
+                panel_scroll,
+            ),
+            Some(Err(error)) => frame.render_widget(
+                message(format!("Could not load checkpoint #{id}: {error}").red()),
                 content,
             ),
             None => frame.render_widget(message("Loading..."), content),
@@ -206,6 +233,14 @@ fn render_job_detail(
                 message(format!("Could not load exceptions: {error}").red()),
                 content,
             ),
+            None => frame.render_widget(message("Loading..."), content),
+        },
+        JobSection::Configuration | JobSection::Accumulators => match &loaded.page {
+            Some(Ok(page)) => job::render(frame, content, page, panel_scroll),
+            Some(Err(error)) => {
+                let text = format!("Could not load this page: {error}");
+                frame.render_widget(message(text.red()), content);
+            }
             None => frame.render_widget(message("Loading..."), content),
         },
         JobSection::Diagnosis => {
@@ -250,6 +285,20 @@ fn render_vertices(
         panel,
         panel_scroll,
     );
+}
+
+/// Tabs in the title of a panel, switched with `[` and `]`.
+fn panel_tabs<'a>(prefix: String, tabs: &[(&'static str, bool)]) -> Line<'a> {
+    let mut spans = vec![Span::raw(prefix)];
+    for (title, is_selected) in tabs {
+        spans.push(if *is_selected {
+            title.reversed()
+        } else {
+            title.fg(MUTED)
+        });
+        spans.push(Span::raw(" "));
+    }
+    Line::from(spans)
 }
 
 fn vertex_label(detail: &JobDetail, vertex_id: &str) -> String {
@@ -510,7 +559,14 @@ fn status_line(app: &App) -> Line<'_> {
         View::JobDetail(Watch {
             section: JobSection::Checkpoints,
             ..
-        }) => " esc back  tab section  j/k move  q quit  r refresh ",
+        }) => match app.checkpoint_tab {
+            CheckpointTab::History => {
+                " esc back  tab section  j/k move  enter open  [ ] config  q quit  r refresh "
+            }
+            CheckpointTab::Configuration => {
+                " esc back  tab section  j/k pgup/pgdn scroll  [ ] history  q quit  r refresh "
+            }
+        },
         View::JobDetail(Watch {
             section: JobSection::Vertices,
             ..
@@ -519,6 +575,10 @@ fn status_line(app: &App) -> Line<'_> {
             section: JobSection::Diagnosis,
             ..
         }) => " esc back  tab section  j/k pgup/pgdn scroll  q quit  r refresh ",
+        View::JobDetail(Watch {
+            section: JobSection::Configuration | JobSection::Accumulators,
+            ..
+        }) => " esc back  tab section  j/k pgup/pgdn scroll  [ ] page  q quit  r refresh ",
         View::JobDetail(_) => {
             " esc back  tab section  j/k move  pgup/pgdn panel  q quit  r refresh "
         }
