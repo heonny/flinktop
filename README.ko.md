@@ -26,8 +26,8 @@ job이 느리거나 실패하거나 메모리가 부족할 때는 [문제 진단
 ## 요구 사항
 
 - Flink 2.0 이상. 2.0.0, 2.2.1, 2.3.1에서 테스트했습니다.
-- HTTP로 제공되는 REST endpoint. HTTPS와 인증은 아직 지원하지 않습니다. HTTPS는
-  [로드맵](ROADMAP.md)에 있습니다.
+- JobManager의 REST endpoint에 HTTP나 [HTTPS](#https)로 접근할 수 있어야 합니다. Flink 앞단의 프록시가
+  요구하는 사용자 이름과 비밀번호 인증은 지원하지 않습니다.
 
 ## 설치
 
@@ -48,7 +48,7 @@ sha256sum --check --ignore-missing SHA256SUMS
 tar -xzf flinktop-*-x86_64-unknown-linux-musl.tar.gz
 ```
 
-Rust 1.88 이상이 있으면 직접 빌드할 수도 있습니다.
+Rust 1.88 이상과 C 컴파일러가 있으면 직접 빌드할 수도 있습니다.
 
 ```bash
 cargo install --locked --git https://github.com/heonny/flinktop
@@ -61,6 +61,20 @@ flinktop                                  # http://localhost:8081, 2초마다 �
 flinktop --url http://jobmanager:8081 --interval 5
 flinktop --lang ko                        # 진단을 한국어로 표시
 ```
+
+### HTTPS
+
+`security.ssl.rest.enabled`를 켠 클러스터에는 클러스터 인증서에 서명한 CA 인증서를 PEM 형식으로 넘깁니다.
+클라이언트까지 인증하는 클러스터라면 내 인증서와 키도 필요합니다.
+
+```bash
+flinktop --url https://jobmanager:8081 --ca-cert ca.pem
+flinktop --url https://jobmanager:8081 --ca-cert ca.pem --client-cert me.pem --client-key me.key
+```
+
+`--insecure`는 어떤 인증서든 받아들입니다. 나와 클러스터 사이에 아무도 끼어들 수 없는 곳에서만 쓰세요.
+
+### 키
 
 | 키 | 동작 |
 |---|---|
@@ -78,6 +92,8 @@ flinktop --lang ko                        # 진단을 한국어로 표시
 | `r` | 지금 갱신. 몇 초 동안 재사용하던 데이터도 다시 읽음. 노드 화면에서는 열린 탭을 다시 읽음 |
 | `q` | 종료 |
 
+시간은 `3m 04s ago`처럼 상대적으로 나옵니다. 자리가 있으면 Flink log와 같은 클러스터 시간대의 날짜와
+시각도 함께 나옵니다. Flink가 현재 시차만 알려 주므로, 서머타임이 바뀌기 전의 시각은 한 시간 어긋납니다.
 칸에 다 들어가지 않는 값은 `…`로 끝납니다. job 안에서는 각 표 아래 패널이 선택한 행을 자세히
 보여 줍니다. vertex는 operator tree와 Web Dashboard의 vertex Detail 탭과 같은 항목을,
 체크포인트는 실패 메시지와 경로를 줄바꿈해서, exception은 stack trace와 함께 실패한 task들을

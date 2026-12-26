@@ -4,6 +4,21 @@ What changed for users in each release. Versions follow
 [Semantic Versioning](https://semver.org/); before 1.0, a minor release may change keys or
 options.
 
+## 0.7.0 - 2026-12-26
+
+### Added
+
+- HTTPS, with `--ca-cert` for a cluster's own certificate authority, `--client-cert` and
+  `--client-key` for clusters that authenticate clients, and `--insecure`.
+- The date and time in the cluster's time zone for checkpoints, exceptions, vertices and log
+  files.
+- The log list says when profiling is off, and the BackPressure tab why Flink has no sample
+  for a vertex that never ran.
+
+### Changed
+
+- Building from source needs a C compiler, and the binary grew by about 4 MB, both for TLS.
+
 ## 0.6.0 - 2026-12-26
 
 ### Added

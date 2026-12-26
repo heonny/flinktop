@@ -123,13 +123,14 @@ when the cluster is configured with it and the job has not ended.
 
 Left for later: the Data Skew view, and earlier attempts of a subtask, as noted under M2.
 
-## Across all milestones
+## Across all milestones, done in v0.7.0
 
-- Absolute timestamps in the cluster's time zone, from `timezone-offset` in `/config`,
-  next to the relative ones.
-- HTTPS for clusters with `rest.ssl.enabled`, through rustls so the musl binary stays static.
-- A clear message for every feature a cluster has disabled, instead of an error.
-- A smoke run in CI against Flink 2.0, 2.1, 2.2 and 2.3.
+- Dates and times in the cluster's time zone, from `timezone-offset` in `/config`, next to the
+  relative ones.
+- HTTPS for clusters with `security.ssl.rest.enabled`, through rustls, so the musl binary
+  stays static. Also with client certificates.
+- A message for the features a cluster has disabled, instead of an error.
+- CI opens every screen against Flink 2.0, 2.1, 2.2 and 2.3, and against 2.3 over HTTPS.
 
 ## After the read-only views
 

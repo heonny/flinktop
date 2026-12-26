@@ -14,8 +14,11 @@ to reproduce it.
 ## What flinktop does and does not protect
 
 - It sends only HTTP GET requests, to the address given with `--url`. It writes no files.
-- It supports neither HTTPS nor authentication, so whatever it reads, such as logs, crosses
-  the network in clear text. Prefer running it on a cluster node, or through an SSH tunnel.
+- Over `http://`, whatever it reads, such as logs, crosses the network in clear text. Use
+  HTTPS, run it on a cluster node, or go through an SSH tunnel.
+- Over `https://`, it trusts the public certificate authorities, or only those in
+  `--ca-cert`. `--insecure` turns that check off, and the header line then says so.
+  It never follows a redirect from HTTPS to HTTP.
 - Flink hides the values of options whose names look like secrets, but not of the same names
   inside JVM options, such as `-Dmy.password=...` in the Env and Config tabs.
 - Logs, stack traces and job names may contain sensitive data. Check screenshots and pasted

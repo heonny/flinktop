@@ -23,7 +23,7 @@ an air-gapped server.
 
 ## Build and test
 
-You need Rust 1.88 or later.
+You need Rust 1.88 or later and a C compiler, which the TLS library is built with.
 
 ```bash
 cargo fmt --check
@@ -32,16 +32,23 @@ cargo test --locked
 ```
 
 CI runs the same commands on every pull request, with the tests on Linux, macOS and Windows,
-and a build with Rust 1.88.
+and a build with Rust 1.88. It also opens every screen against Flink 2.0 to 2.3. With Docker
+and tmux you can do the same:
+
+```bash
+tools/start-flink.sh flink:2.3
+tools/smoke.sh target/debug/flinktop http://localhost:8081
+```
+
+A new screen belongs in `tools/smoke.sh`. `tools/smoke-tls.sh` checks what must be refused over
+HTTPS.
 
 To try a change against a real cluster, start one with Docker:
 
 ```bash
-docker network create flink
-docker run -d --name jobmanager --network flink -p 8081:8081 -e FLINK_PROPERTIES="jobmanager.rpc.address: jobmanager" flink:2.2.1 jobmanager
-docker run -d --name taskmanager --network flink -e FLINK_PROPERTIES="jobmanager.rpc.address: jobmanager" flink:2.2.1 taskmanager
-docker exec jobmanager ./bin/flink run -d examples/streaming/StateMachineExample.jar
+tools/start-flink.sh flink:2.3
 cargo run
+docker rm -f flinktop-jobmanager flinktop-taskmanager
 ```
 
 ## Where things are
@@ -51,6 +58,8 @@ cargo run
 | `src/main.rs` | Arguments, app state, key handling and the refresh thread |
 | `src/api.rs`, `src/api/` | REST client and response types |
 | `src/diagnosis.rs`, `src/diagnosis/` | Rules that turn measurements into findings |
+| `src/tls.rs` | Certificates for HTTPS |
+| `tools/` | A local Flink cluster, and a check of every screen against it |
 | `src/history.rs` | Past values behind the sparklines |
 | `src/scan.rs` | Background diagnosis of all jobs for the Jobs view |
 | `src/node.rs`, `src/node/`, `src/viewer.rs` | Logs, thread dumps, configuration and metrics of a node |

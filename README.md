@@ -29,8 +29,8 @@ goes from the symptom to the cause.
 ## Requirements
 
 - Flink 2.0 or later. Tested against 2.0.0, 2.2.1 and 2.3.1.
-- A REST endpoint served over plain HTTP. HTTPS and authentication are not supported yet;
-  HTTPS is on the [roadmap](ROADMAP.md).
+- Access to the JobManager's REST endpoint, over HTTP or [HTTPS](#https). User names and
+  passwords, as a proxy in front of Flink may ask for, are not supported.
 
 ## Install
 
@@ -53,7 +53,7 @@ sha256sum --check --ignore-missing SHA256SUMS
 tar -xzf flinktop-*-x86_64-unknown-linux-musl.tar.gz
 ```
 
-With Rust 1.88 or later, you can build it instead:
+With Rust 1.88 or later and a C compiler, you can build it instead:
 
 ```bash
 cargo install --locked --git https://github.com/heonny/flinktop
@@ -66,6 +66,22 @@ flinktop                                  # http://localhost:8081, refresh every
 flinktop --url http://jobmanager:8081 --interval 5
 flinktop --lang ko                        # the diagnosis in Korean
 ```
+
+### HTTPS
+
+For a cluster with `security.ssl.rest.enabled`, pass the certificate that signed the
+cluster's own, in PEM format. A cluster that also authenticates its clients needs a
+certificate and key from you:
+
+```bash
+flinktop --url https://jobmanager:8081 --ca-cert ca.pem
+flinktop --url https://jobmanager:8081 --ca-cert ca.pem --client-cert me.pem --client-key me.key
+```
+
+`--insecure` accepts any certificate. Use it only where nobody can get between you and the
+cluster.
+
+### Keys
 
 | Key | Action |
 |---|---|
@@ -83,7 +99,9 @@ flinktop --lang ko                        # the diagnosis in Korean
 | `r` | Refresh now, including data that is otherwise reused for some seconds; in a node view, reload the open tab |
 | `q` | Quit |
 
-Cells that do not fit end in `…`. In a job, the panel under each table shows the selected
+Times are relative, such as `3m 04s ago`. Where there is room, the date and time follow in
+the cluster's time zone, as in Flink's logs; Flink tells only the current offset, so times from
+before a change to or from daylight saving are an hour off. Cells that do not fit end in `…`. In a job, the panel under each table shows the selected
 row in detail: for a vertex, its operator tree and the same fields as the Web Dashboard's
 vertex Detail tab; for a checkpoint, its failure message and path, wrapped; for an
 exception, its stack trace and the tasks that failed with it.
