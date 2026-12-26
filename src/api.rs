@@ -5,7 +5,9 @@ mod vertex;
 
 pub use checkpoint::{CheckpointOperator, CheckpointSubtask, CheckpointSubtasks, OpenCheckpoint};
 pub use job::{ExecutionConfig, JobPage};
-pub use nodes::{LogFile, Node, NodeContent, NodeTab};
+pub use nodes::{
+    Environment, LogFile, Node, NodeContent, NodeMetrics, NodeTab, NodeText, printable,
+};
 pub use vertex::{
     Accumulator, LoadedPanel, PanelData, PanelTab, PanelWatch, SubtaskTimes, SubtaskWatermark,
     VertexTab,
@@ -560,6 +562,11 @@ impl ClusterConfig {
     }
 }
 
+fn set_options(entries: Vec<ConfigEntry>) -> BTreeMap<String, String> {
+    let set = |e: ConfigEntry| Some((e.key, e.value?));
+    entries.into_iter().filter_map(set).collect()
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct ConfigEntry {
@@ -725,10 +732,7 @@ impl Client {
         let options = self.get::<Vec<ConfigEntry>>("/jobmanager/config").ok();
         let taskmanagers = self.get::<TaskManagers>("/taskmanagers");
         ClusterConfig {
-            options: options.map(|entries| {
-                let set = |e: ConfigEntry| Some((e.key, e.value?));
-                entries.into_iter().filter_map(set).collect()
-            }),
+            options: options.map(set_options),
             taskmanagers: taskmanagers.map(|t| t.taskmanagers).unwrap_or_default(),
         }
     }

@@ -635,7 +635,7 @@ fn run(
             }
         }
         if let View::Node(view) = &mut app.view {
-            view.poll_follow(interval, fetches);
+            view.poll(interval, fetches);
         }
         terminal.draw(|frame| ui::draw(frame, app))?;
 

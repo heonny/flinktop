@@ -550,11 +550,14 @@ fn status_line(app: &App) -> Line<'_> {
         View::Jobs => " q quit  j/k move  enter open  tab cluster  r refresh ",
         View::Cluster => " esc back  tab jobs  j/k move  enter logs  pgup/pgdn panel  q quit  r refresh ",
         View::Node(view) => match view.body {
-            NodeBody::Files(_) => " esc back  tab/1-4 tab  j/k move  enter open  r reload  q quit ",
-            NodeBody::Text { .. } => {
-                " esc back  tab/1-4 tab  j/k pgup/pgdn g/G scroll  / search  n/N next  f follow  r reload  q quit "
+            NodeBody::Files(_) => " esc back  tab/number tab  j/k move  enter open  r reload  q quit ",
+            NodeBody::Text { .. } if view.tab.can_follow() => {
+                " esc back  tab/number tab  j/k pgup/pgdn g/G scroll  / search  n/N next  f follow  r reload  q quit "
             }
-            NodeBody::Loading | NodeBody::Failed(_) => " esc back  tab/1-4 tab  r reload  q quit ",
+            NodeBody::Text { .. } => {
+                " esc back  tab/number tab  j/k pgup/pgdn scroll  / search  n/N next  r reload  q quit "
+            }
+            NodeBody::Loading | NodeBody::Failed(_) => " esc back  tab/number tab  r reload  q quit ",
         },
         View::JobDetail(Watch {
             section: JobSection::Checkpoints,
@@ -611,7 +614,7 @@ fn state_style(state: &str) -> Style {
 }
 
 /// Short spans such as checkpoint durations, where seconds would round to zero.
-fn format_millis(ms: i64) -> String {
+pub fn format_millis(ms: i64) -> String {
     match ms {
         ms if ms < 0 => "-".into(),
         ms if ms < 1_000 => format!("{ms}ms"),
@@ -630,7 +633,7 @@ fn format_ago(epoch_ms: i64) -> String {
     format!("{} ago", format_duration((now_ms - epoch_ms).max(0)))
 }
 
-fn format_bytes(bytes: i64) -> String {
+pub fn format_bytes(bytes: i64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     if bytes < 0 {
         return "-".into();
@@ -648,7 +651,7 @@ fn format_bytes(bytes: i64) -> String {
     }
 }
 
-fn format_count(count: i64) -> String {
+pub fn format_count(count: i64) -> String {
     let digits = count.unsigned_abs().to_string();
     let mut grouped = String::new();
     for (i, digit) in digits.chars().enumerate() {

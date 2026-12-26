@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use unicode_width::UnicodeWidthChar;
 
-/// Scroll and search state of a log or thread dump, wrapped to the screen width.
+/// Scroll and search state of a node's text, wrapped to the screen width.
 pub struct TextViewer {
     text: String,
     /// `text` with ASCII letters lowercased: the same byte offsets, so a match found
@@ -47,7 +47,14 @@ impl TextViewer {
         self.lower = text.to_ascii_lowercase();
         self.text = text;
         self.wrapped_width = None;
-        self.current_match = None;
+        // Metrics reload on their own with the same layout; `n` then goes on from the
+        // match instead of finding the same one again.
+        self.current_match = self.current_match.filter(|at| {
+            let rest = self.lower.get(*at..).unwrap_or("");
+            self.search
+                .as_ref()
+                .is_some_and(|query| rest.starts_with(query))
+        });
         if at_end {
             self.top = usize::MAX;
         }
@@ -248,6 +255,18 @@ mod tests {
         v.replace_text("1\n2\n3\n4\n5\n".to_owned());
         v.layout(10, 2);
         assert_eq!(shown(&v), ["1", "2"]);
+    }
+
+    #[test]
+    fn a_reload_with_the_same_layout_keeps_the_current_match() {
+        let mut viewer = TextViewer::new("heap 1\nheap 2\nheap 3\n".to_owned());
+        viewer.layout(20, 1);
+        viewer.scroll_to_top();
+        viewer.start_search("heap");
+        viewer.replace_text("heap 4\nheap 5\nheap 6\n".to_owned());
+        viewer.layout(20, 1);
+        viewer.find(true);
+        assert_eq!(shown(&viewer), ["heap 5"]);
     }
 
     #[test]

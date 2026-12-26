@@ -1,11 +1,12 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 
-use anyhow::Context;
+use anyhow::{Context, bail};
 use serde::Deserialize;
 
-use super::Client;
+use super::{Client, ConfigEntry, Metric, set_options};
 
-/// A process of the cluster whose files and threads can be read.
+/// A process of the cluster: its files, threads, configuration and metrics can be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Node {
     JobManager,
@@ -36,11 +37,106 @@ pub enum NodeTab {
     /// A file picked from the log list.
     LogFile(String),
     ThreadDump,
+    /// The JobManager's; Flink has no such page for a TaskManager, nor an Environment.
+    Configuration,
+    Environment,
+    Metrics,
+}
+
+static JOBMANAGER_TABS: [NodeTab; 7] = [
+    NodeTab::Log,
+    NodeTab::Stdout,
+    NodeTab::LogList,
+    NodeTab::ThreadDump,
+    NodeTab::Configuration,
+    NodeTab::Environment,
+    NodeTab::Metrics,
+];
+static TASKMANAGER_TABS: [NodeTab; 5] = [
+    NodeTab::Log,
+    NodeTab::Stdout,
+    NodeTab::LogList,
+    NodeTab::ThreadDump,
+    NodeTab::Metrics,
+];
+
+impl NodeTab {
+    pub fn all(node: &Node) -> &'static [Self] {
+        match node {
+            Node::JobManager => &JOBMANAGER_TABS,
+            Node::TaskManager(_) => &TASKMANAGER_TABS,
+        }
+    }
+
+    /// Whether `f` may reload it over and over. A configuration does not change, and
+    /// metrics reload anyway.
+    pub fn can_follow(&self) -> bool {
+        self.is_log() || *self == Self::ThreadDump
+    }
+
+    /// Whether the newest text is at the end.
+    pub fn is_log(&self) -> bool {
+        matches!(self, Self::Log | Self::Stdout | Self::LogFile(_))
+    }
 }
 
 pub enum NodeContent {
     Text(NodeText),
     Files(Vec<LogFile>),
+    Configuration(BTreeMap<String, String>),
+    Environment(Environment),
+    Metrics(NodeMetrics),
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Environment {
+    pub jvm: Jvm,
+    pub classpath: Vec<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Jvm {
+    pub version: String,
+    pub arch: String,
+    pub options: Vec<String>,
+}
+
+/// Values by metric name. Which ones exist depends on the Flink version, the garbage
+/// collector and the kind of node.
+#[derive(Debug, Default)]
+pub struct NodeMetrics(BTreeMap<String, String>);
+
+const GARBAGE_COLLECTOR: &str = "Status.JVM.GarbageCollector.";
+
+impl NodeMetrics {
+    #[cfg(test)]
+    pub fn new<'a>(metrics: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self {
+        let owned = |(name, value): (&str, &str)| (name.to_owned(), value.to_owned());
+        Self(metrics.into_iter().map(owned).collect())
+    }
+
+    pub fn has(&self, name: &str) -> bool {
+        self.0.contains_key(name)
+    }
+
+    pub fn integer(&self, name: &str) -> Option<i64> {
+        self.0.get(name)?.parse().ok()
+    }
+
+    pub fn number(&self, name: &str) -> Option<f64> {
+        let value: f64 = self.0.get(name)?.parse().ok()?;
+        value.is_finite().then_some(value)
+    }
+
+    /// `All`, which sums up the others, comes first by its name.
+    pub fn garbage_collectors(&self) -> BTreeSet<&str> {
+        self.0
+            .keys()
+            .filter_map(|name| name.strip_prefix(GARBAGE_COLLECTOR)?.split('.').next())
+            .collect()
+    }
 }
 
 pub struct NodeText {
@@ -92,8 +188,39 @@ impl Client {
                 .get::<LogFiles>(&format!("{base}/logs"))
                 .map(|files| NodeContent::Files(files.logs)),
             NodeTab::ThreadDump => self.thread_dump(&format!("{base}/thread-dump")),
+            NodeTab::Configuration => self
+                .get::<Vec<ConfigEntry>>(&format!("{base}/config"))
+                .map(|entries| NodeContent::Configuration(set_options(entries))),
+            NodeTab::Environment => self
+                .get(&format!("{base}/environment"))
+                .map(NodeContent::Environment),
+            NodeTab::Metrics => self
+                .node_metrics(&format!("{base}/metrics"))
+                .map(NodeContent::Metrics),
         };
         result.map_err(|error| error_message(node, tab, &error))
+    }
+
+    /// Asks for the names first, since the garbage collectors are part of them. Flink
+    /// collects a node's metrics only once someone asks, so the first list is empty.
+    fn node_metrics(&self, path: &str) -> anyhow::Result<NodeMetrics> {
+        let names: Vec<Metric> = self.get(path)?;
+        let names: Vec<&str> = names
+            .iter()
+            .map(|metric| metric.id.as_str())
+            .filter(|id| id.starts_with("Status."))
+            .collect();
+        if names.is_empty() {
+            bail!(
+                "Flink has no metrics for this node: it has not collected them yet, or the node \
+                 is gone. Trying again..."
+            );
+        }
+        let query: Vec<String> = names.iter().map(|name| encode_segment(name)).collect();
+        let values: Vec<Metric> = self.get(&format!("{path}?get={}", query.join(",")))?;
+        Ok(NodeMetrics(
+            values.into_iter().map(|m| (m.id, m.value)).collect(),
+        ))
     }
 
     fn text(&self, path: &str) -> anyhow::Result<NodeContent> {
@@ -141,7 +268,7 @@ impl Client {
 /// Tabs become spaces and other control characters are dropped: written to the terminal
 /// as they are, an escape sequence in a log line would move the cursor or recolor the
 /// screen.
-fn printable(text: &str) -> String {
+pub fn printable(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         match ch {
@@ -157,9 +284,8 @@ fn printable(text: &str) -> String {
 /// For a file, 404 is the JobManager's answer when it is missing and 500 the
 /// TaskManager's on 2.2.1. The log list and thread dump have no such meaning for them.
 fn error_message(node: &Node, tab: &NodeTab, error: &anyhow::Error) -> String {
-    let reads_a_file = matches!(tab, NodeTab::Log | NodeTab::Stdout | NodeTab::LogFile(_));
     match error.downcast_ref::<ureq::Error>() {
-        Some(ureq::Error::StatusCode(status @ (404 | 500))) if reads_a_file => format!(
+        Some(ureq::Error::StatusCode(status @ (404 | 500))) if tab.is_log() => format!(
             "{} answered HTTP {status} for this file. Flink serves log files only when \
              it logs to files; in containers it usually logs to the console, so read \
              it with `docker logs` or `kubectl logs`.",
@@ -214,6 +340,58 @@ fn encode_segment(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::tests::serve;
+
+    #[test]
+    fn asks_for_the_metrics_a_node_has_and_says_when_there_are_none_yet() {
+        let tab = NodeTab::Metrics;
+        let node = Node::TaskManager("tm".into());
+        let warm = serve(&[
+            (
+                "/taskmanagers/tm/metrics",
+                r#"[{"id":"Status.JVM.CPU.Load"},{"id":"custom"},
+                    {"id":"Status.JVM.GarbageCollector.G1_Young_Generation.Count"}]"#,
+            ),
+            (
+                "/taskmanagers/tm/metrics?get=Status.JVM.CPU.Load,Status.JVM.GarbageCollector.G1_Young_Generation.Count",
+                r#"[{"id":"Status.JVM.CPU.Load","value":"0.5"},
+                    {"id":"Status.JVM.GarbageCollector.G1_Young_Generation.Count","value":"4"}]"#,
+            ),
+        ]);
+        let Ok(NodeContent::Metrics(metrics)) = warm.node_content(&node, &tab) else {
+            panic!("expected metrics");
+        };
+        assert_eq!(metrics.number("Status.JVM.CPU.Load"), Some(0.5));
+        assert!(metrics.garbage_collectors().contains("G1_Young_Generation"));
+
+        let cold = serve(&[("/taskmanagers/tm/metrics", "[]")]);
+        let error = cold.node_content(&node, &tab).err().unwrap();
+        assert!(error.contains("no metrics"), "{error}");
+    }
+
+    #[test]
+    fn parses_configuration_and_environment() {
+        let client = serve(&[
+            (
+                "/jobmanager/config",
+                r#"[{"key":"b","value":"2"},{"key":"a","value":"1"},{"key":"c","value":null}]"#,
+            ),
+            (
+                "/jobmanager/environment",
+                r#"{"jvm":{"version":"17","arch":"aarch64","options":["-Xmx1g"]},"classpath":["a.jar"]}"#,
+            ),
+        ]);
+        let load = |tab| client.node_content(&Node::JobManager, &tab);
+
+        let Ok(NodeContent::Configuration(options)) = load(NodeTab::Configuration) else {
+            panic!("expected the configuration");
+        };
+        assert_eq!(options.into_keys().collect::<Vec<_>>(), ["a", "b"]);
+        let Ok(NodeContent::Environment(environment)) = load(NodeTab::Environment) else {
+            panic!("expected the environment");
+        };
+        assert_eq!(environment.jvm.options, ["-Xmx1g"]);
+    }
 
     #[test]
     fn read_tail_keeps_whole_lines_from_the_end() {

@@ -3,28 +3,54 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Row, Table, TableState, Tabs};
+use unicode_width::UnicodeWidthStr;
 
-use super::{MUTED, column_widths, fitted_row, format_ago, format_bytes, message};
+use super::{MUTED, column_widths, ellipsize, fitted_row, format_ago, format_bytes, message};
 use crate::api::{LogFile, NodeTab};
 use crate::node::{NodeBody, NodeView};
 use crate::viewer::TextViewer;
 
+/// Two spaces on each side of a title and the divider after it, less the one space that
+/// separates titles without them. A JobManager's seven tabs need more than 80 columns that
+/// way, so a narrow terminal gets them close together.
+const ROOMY_EXTRA: usize = 4;
+
+fn tab_title(tab: &NodeTab) -> &'static str {
+    match tab {
+        NodeTab::Log => "Log",
+        NodeTab::Stdout => "Stdout",
+        NodeTab::LogList | NodeTab::LogFile(_) => "Log List",
+        NodeTab::ThreadDump => "Thread Dump",
+        NodeTab::Configuration => "Config",
+        NodeTab::Environment => "Env",
+        NodeTab::Metrics => "Metrics",
+    }
+}
+
 pub fn render(frame: &mut Frame, area: Rect, view: &mut NodeView) {
     let [tabs, content] =
         Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
-    let label = Line::from(format!(" {} ", view.node.label()).bold());
+    let titles: Vec<String> = (1..)
+        .zip(NodeTab::all(&view.node))
+        .map(|(number, tab)| format!("{number} {}", tab_title(tab)))
+        .collect();
+    let compact: usize = titles.iter().map(|title| title.width() + 1).sum();
+    // The tabs matter more than the end of a long id, which the Cluster view shows.
+    let label_width = usize::from(tabs.width).saturating_sub(compact + 2);
+    let label = ellipsize(view.node.label().bold(), label_width);
     let [label_area, tab_bar] = Layout::horizontal([
-        Constraint::Length(label.width() as u16 + 1),
+        Constraint::Length(label.width() as u16 + 2),
         Constraint::Fill(1),
     ])
     .areas(tabs);
-    frame.render_widget(label, label_area);
-    frame.render_widget(
-        Tabs::new([" 1 Log ", " 2 Stdout ", " 3 Log List ", " 4 Thread Dump "])
-            .select(view.tab_index())
-            .highlight_style(Style::new().add_modifier(Modifier::REVERSED)),
-        tab_bar,
-    );
+    frame.render_widget(Line::from(vec![" ".into(), label]), label_area);
+    let style = Style::new().add_modifier(Modifier::REVERSED);
+    let bar = if compact + ROOMY_EXTRA * titles.len() <= usize::from(tab_bar.width) {
+        Tabs::new(titles.iter().map(|title| format!(" {title} ")))
+    } else {
+        Tabs::new(titles).padding("", "").divider(" ")
+    };
+    frame.render_widget(bar.select(view.tab_index()).highlight_style(style), tab_bar);
 
     let title = match &view.tab {
         NodeTab::Log => "log".to_owned(),
@@ -32,6 +58,9 @@ pub fn render(frame: &mut Frame, area: Rect, view: &mut NodeView) {
         NodeTab::LogList => "log files".to_owned(),
         NodeTab::LogFile(name) => name.clone(),
         NodeTab::ThreadDump => "thread dump".to_owned(),
+        NodeTab::Configuration => "configuration".to_owned(),
+        NodeTab::Environment => "environment".to_owned(),
+        NodeTab::Metrics => "metrics".to_owned(),
     };
     match &mut view.body {
         NodeBody::Loading => frame.render_widget(message(format!("Loading {title}...")), content),
