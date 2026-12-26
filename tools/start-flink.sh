@@ -13,7 +13,8 @@ tls=${2:-false}
 port=${PORT:-8081}
 password=changeit
 
-properties="jobmanager.rpc.address: flinktop-jobmanager"
+properties="jobmanager.rpc.address: flinktop-jobmanager
+taskmanager.numberOfTaskSlots: 2"
 keys=$(pwd)/flink-tls
 mkdir -p "$keys"
 if [ "$tls" = true ]; then
@@ -56,4 +57,5 @@ until docker logs flinktop-jobmanager 2>&1 | grep -q 'Registering TaskManager'; 
     fi
     sleep 1
 done
-docker exec flinktop-jobmanager ./bin/flink run -d examples/streaming/StateMachineExample.jar
+# Two subtasks, since one alone cannot be skewed.
+docker exec flinktop-jobmanager ./bin/flink run -d -p 2 examples/streaming/StateMachineExample.jar

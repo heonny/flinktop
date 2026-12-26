@@ -152,6 +152,17 @@ fn layout(data: &PanelData) -> (Vec<&'static str>, Vec<Constraint>) {
             &["#", "STATUS", "ATT", "HOST", "DURATION"],
             &[Length(3), Length(12), Length(3), Fill(1), Length(8)],
         ),
+        PanelData::Attempts(_) => (
+            &["#", "ATT", "STATUS", "HOST", "STARTED", "DURATION"],
+            &[
+                Length(3),
+                Length(3),
+                Length(8),
+                Fill(1),
+                Length(11),
+                Length(8),
+            ],
+        ),
         PanelData::TaskManagers(_) => (
             &["HOST", "TASKMANAGER", "TASKS", "DURATION"],
             &[Fill(1), Fill(1), Length(16), Length(8)],
@@ -201,6 +212,10 @@ fn layout(data: &PanelData) -> (Vec<&'static str>, Vec<Constraint>) {
     };
     let mut header = header.to_vec();
     let mut widths = widths.to_vec();
+    if matches!(data, PanelData::Attempts(_)) {
+        header.extend(&TRAFFIC_HEADER[..2]);
+        widths.extend(&TRAFFIC_WIDTHS[..2]);
+    }
     if matches!(data, PanelData::SubTasks(_) | PanelData::TaskManagers(_)) {
         header.extend(TRAFFIC_HEADER);
         widths.extend(TRAFFIC_WIDTHS);
@@ -235,6 +250,30 @@ fn body<'a>(data: &'a PanelData, columns: &[u16]) -> Body<'a> {
                 .collect(),
             note: None,
             empty: "No subtasks.",
+        },
+        PanelData::Attempts(earlier) => Body {
+            rows: earlier
+                .shown
+                .iter()
+                .map(|attempt| {
+                    let cells = [
+                        Span::raw(attempt.subtask.to_string()),
+                        Span::raw(attempt.attempt.to_string()),
+                        Span::styled(attempt.status.as_str(), state_style(&attempt.status)),
+                        Span::raw(attempt.endpoint.as_str()),
+                        Span::raw(format_ago(attempt.start_time)),
+                        Span::raw(format_millis(attempt.duration)),
+                    ];
+                    let traffic = traffic(&attempt.metrics).into_iter().take(2);
+                    fitted_row(cells.into_iter().chain(traffic), columns)
+                })
+                .collect(),
+            note: Some(if earlier.shown.len() < earlier.total as usize {
+                format!(" latest {} of {} ", earlier.shown.len(), earlier.total).into()
+            } else {
+                " why they ended: 3 Exceptions ".into()
+            }),
+            empty: "No earlier attempts: no subtask of this vertex was restarted.",
         },
         PanelData::TaskManagers(taskmanagers) => Body {
             rows: taskmanagers

@@ -267,7 +267,8 @@ impl App {
             JobSection::Diagnosis
             | JobSection::Configuration
             | JobSection::Accumulators
-            | JobSection::Graph => true,
+            | JobSection::Graph
+            | JobSection::Skew => true,
             JobSection::Checkpoints => self.checkpoint_tab == CheckpointTab::Configuration,
             JobSection::Vertices | JobSection::CheckpointDetail(_) | JobSection::Exceptions => {
                 false
@@ -478,7 +479,8 @@ impl App {
             JobSection::Diagnosis
             | JobSection::Configuration
             | JobSection::Accumulators
-            | JobSection::Graph => return selected,
+            | JobSection::Graph
+            | JobSection::Skew => return selected,
         };
         // A failed refresh carries no rows; keep the selection for when data returns.
         if new_rows.is_empty() {
@@ -495,10 +497,11 @@ impl App {
 
 /// The Job section's pages in the order `]` walks them.
 fn step_job_page(page: JobSection, forward: bool) -> JobSection {
-    const PAGES: [JobSection; 3] = [
+    const PAGES: [JobSection; 4] = [
         JobSection::Configuration,
         JobSection::Accumulators,
         JobSection::Graph,
+        JobSection::Skew,
     ];
     let index = PAGES.iter().position(|p| *p == page).unwrap_or(0);
     let step = if forward { 1 } else { PAGES.len() - 1 };
@@ -834,7 +837,8 @@ fn run(
                     section:
                         section @ (JobSection::Configuration
                         | JobSection::Accumulators
-                        | JobSection::Graph),
+                        | JobSection::Graph
+                        | JobSection::Skew),
                 }),
                 KeyCode::Char(bracket @ ('[' | ']')),
             ) => {
@@ -901,9 +905,10 @@ fn run(
                     (KeyCode::Char('2'), _) => JobSection::Checkpoints,
                     (KeyCode::Char('3'), _) => JobSection::Exceptions,
                     (KeyCode::Char('4'), _) => JobSection::Diagnosis,
-                    (KeyCode::Char('5'), JobSection::Accumulators | JobSection::Graph) => {
-                        watch.section
-                    }
+                    (
+                        KeyCode::Char('5'),
+                        JobSection::Accumulators | JobSection::Graph | JobSection::Skew,
+                    ) => watch.section,
                     (KeyCode::Char('5'), _) => JobSection::Configuration,
                     (_, JobSection::Vertices) => JobSection::Checkpoints,
                     (_, JobSection::Checkpoints | JobSection::CheckpointDetail(_)) => {
@@ -913,7 +918,10 @@ fn run(
                     (_, JobSection::Diagnosis) => JobSection::Configuration,
                     (
                         _,
-                        JobSection::Configuration | JobSection::Accumulators | JobSection::Graph,
+                        JobSection::Configuration
+                        | JobSection::Accumulators
+                        | JobSection::Graph
+                        | JobSection::Skew,
                     ) => JobSection::Vertices,
                 };
                 if section != watch.section {
@@ -1206,11 +1214,12 @@ mod tests {
 
     #[test]
     fn job_pages_go_round_in_both_directions() {
-        use JobSection::{Accumulators, Configuration, Graph};
+        use JobSection::{Accumulators, Configuration, Graph, Skew};
         for (page, next) in [
             (Configuration, Accumulators),
             (Accumulators, Graph),
-            (Graph, Configuration),
+            (Graph, Skew),
+            (Skew, Configuration),
         ] {
             assert_eq!(step_job_page(page, true), next);
             assert_eq!(step_job_page(next, false), page);

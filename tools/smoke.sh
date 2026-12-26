@@ -1,6 +1,7 @@
 #!/bin/sh
 # Opens every screen of flinktop against a running Flink cluster and checks that it shows
-# data. Needs tmux, and a cluster that runs examples/streaming/StateMachineExample.jar.
+# data. Needs tmux, and a cluster that runs examples/streaming/StateMachineExample.jar with a
+# parallelism of 2, as tools/start-flink.sh sets one up.
 #
 # usage: tools/smoke.sh <flinktop binary> <REST url> [more flinktop options]
 set -eu
@@ -48,10 +49,11 @@ tmux -u new-session -d -s "$session" -x 120 -y 40 "$binary --url $url --interval
 expect "jobs" 'ok +RUNNING +State machine job'
 press Enter
 expect "vertices" 'Source: .* +2 +|Source: .* +1 +[0-9]+%'
-for tab in SubTasks TaskManagers BackPressure Watermarks Accumulators Timeline; do
+for tab in SubTasks Attempts TaskManagers BackPressure Watermarks Accumulators Timeline; do
     press ']'
     case $tab in
         SubTasks) expect "vertex $tab" 'ATT' ;;
+        Attempts) expect "vertex $tab" 'No earlier attempts' ;;
         TaskManagers) expect "vertex $tab" 'TASKMANAGER' ;;
         BackPressure) expect "vertex $tab" 'LEVEL|no back pressure sample' ;;
         Watermarks) expect "vertex $tab" 'WATERMARK|No watermarks' ;;
@@ -81,6 +83,8 @@ press ']'
 expect "job accumulators" 'no user accumulators'
 press ']'
 expect "job graph" '● +#1 Source'
+press ']'
+expect "data skew" '[0-9]+% +[0-9.]+[kM]?/[0-9.]+[kM]?'
 press Escape Tab
 expect "cluster" '[0-9.]+ MB / [0-9.]+ [MG]B +[0-9]+%'
 press Enter

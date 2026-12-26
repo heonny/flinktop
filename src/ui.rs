@@ -192,7 +192,10 @@ fn render_job_detail(
         JobSection::Checkpoints | JobSection::CheckpointDetail(_) => 1,
         JobSection::Exceptions => 2,
         JobSection::Diagnosis => 3,
-        JobSection::Configuration | JobSection::Accumulators | JobSection::Graph => 4,
+        JobSection::Configuration
+        | JobSection::Accumulators
+        | JobSection::Graph
+        | JobSection::Skew => 4,
     };
     frame.render_widget(
         Tabs::new([
@@ -259,7 +262,9 @@ fn render_job_detail(
             let title = job::tab_bar(section);
             graph::render(frame, content, title, detail, diagnosis, panel_scroll);
         }
-        JobSection::Configuration | JobSection::Accumulators => match &loaded.page {
+        JobSection::Configuration | JobSection::Accumulators | JobSection::Skew => match &loaded
+            .page
+        {
             Some(Ok(page)) => job::render(frame, content, (page, detail), section, panel_scroll),
             Some(Err(error)) => {
                 let text = format!("Could not load this page: {error}");
@@ -637,7 +642,7 @@ fn status_line(app: &App) -> Line<'_> {
             ..
         }) => " esc back  tab section  j/k pgup/pgdn scroll  q quit  r refresh ",
         View::JobDetail(Watch {
-            section: JobSection::Configuration | JobSection::Accumulators | JobSection::Graph,
+            section: JobSection::Configuration | JobSection::Accumulators | JobSection::Graph | JobSection::Skew,
             ..
         }) => " esc back  tab section  j/k pgup/pgdn scroll  [ ] page  q quit  r refresh ",
         View::JobDetail(_) => {

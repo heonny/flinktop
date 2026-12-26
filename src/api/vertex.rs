@@ -3,7 +3,9 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer};
 
-use super::{CheckpointSubtasks, Client, Metric, OpenCheckpoint, VertexTotals};
+use super::{
+    AttemptCache, CheckpointSubtasks, Client, EarlierAttempts, Metric, OpenCheckpoint, VertexTotals,
+};
 use super::{FlameGraph, FlameMode, VertexMetrics};
 
 /// Tabs of the panel under the vertex table, in the order `[` and `]` walk them.
@@ -11,6 +13,8 @@ use super::{FlameGraph, FlameMode, VertexMetrics};
 pub enum VertexTab {
     Detail,
     SubTasks,
+    /// Earlier attempts of the subtasks.
+    Attempts,
     TaskManagers,
     BackPressure,
     Watermarks,
@@ -21,9 +25,10 @@ pub enum VertexTab {
 }
 
 impl VertexTab {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Detail,
         Self::SubTasks,
+        Self::Attempts,
         Self::TaskManagers,
         Self::BackPressure,
         Self::Watermarks,
@@ -37,6 +42,7 @@ impl VertexTab {
         match self {
             Self::Detail => "Detail",
             Self::SubTasks => "SubTasks",
+            Self::Attempts => "Attempts",
             Self::TaskManagers => "TaskManagers",
             Self::BackPressure => "BackPressure",
             Self::Watermarks => "Watermarks",
@@ -80,6 +86,7 @@ pub struct LoadedPanel {
 
 pub enum PanelData {
     SubTasks(Vec<Subtask>),
+    Attempts(EarlierAttempts),
     TaskManagers(Vec<VertexTaskManager>),
     BackPressure(BackPressure),
     Watermarks(Vec<SubtaskWatermark>),
@@ -97,14 +104,15 @@ pub struct Subtask {
     pub status: String,
     pub attempt: u32,
     pub endpoint: String,
+    pub start_time: i64,
     pub duration: i64,
     pub metrics: VertexTotals,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-struct VertexSubtasks {
-    subtasks: Vec<Subtask>,
+pub struct VertexSubtasks {
+    pub subtasks: Vec<Subtask>,
 }
 
 /// A vertex's subtasks on one TaskManager, summed.
@@ -265,6 +273,7 @@ impl Client {
         jid: &str,
         watch: &PanelWatch,
         open_checkpoint: &mut OpenCheckpoint,
+        attempts: &mut AttemptCache,
     ) -> Option<anyhow::Result<PanelData>> {
         let vertex = format!("/jobs/{jid}/vertices/{}", watch.vertex_id);
         let tab = match &watch.tab {
@@ -289,6 +298,9 @@ impl Client {
             VertexTab::SubTasks => self
                 .get::<VertexSubtasks>(&vertex)
                 .map(|v| PanelData::SubTasks(v.subtasks)),
+            VertexTab::Attempts => self
+                .earlier_attempts(&vertex, attempts)
+                .map(PanelData::Attempts),
             VertexTab::TaskManagers => self
                 .get::<VertexTaskManagers>(&format!("{vertex}/taskmanagers"))
                 .map(|v| PanelData::TaskManagers(v.taskmanagers)),

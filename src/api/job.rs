@@ -4,11 +4,57 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use super::{Accumulator, Client, JobSection};
+use super::{Accumulator, Client, JobDetail, JobSection, is_bad_response, measured};
 
 pub enum JobPage {
     Configuration(ExecutionConfig, Option<ResourceRequirements>),
     Accumulators(Vec<Accumulator>),
+    /// By vertex id; without the vertices Flink has not measured yet.
+    Skew(BTreeMap<String, VertexSkew>),
+}
+
+/// How unevenly a vertex's subtasks receive records.
+#[derive(Debug, Default, PartialEq)]
+pub struct VertexSkew {
+    pub now: Skew,
+    /// Since the vertex started.
+    pub total: Skew,
+}
+
+#[derive(Debug, Default, PartialEq, Clone, Copy)]
+pub struct Skew {
+    /// How far the subtasks are from their average, from 0 to 100, as Flink computes it.
+    pub percent: Option<f64>,
+    pub busiest: Option<f64>,
+    pub average: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct SkewMetric {
+    id: String,
+    #[serde(default, deserialize_with = "measured")]
+    skew: Option<f64>,
+    #[serde(default, deserialize_with = "measured")]
+    max: Option<f64>,
+    #[serde(default, deserialize_with = "measured")]
+    avg: Option<f64>,
+}
+
+impl From<Vec<SkewMetric>> for VertexSkew {
+    fn from(metrics: Vec<SkewMetric>) -> Self {
+        let of = |id: &str| {
+            let metric = metrics.iter().find(|metric| metric.id == id);
+            metric.map_or_else(Skew::default, |metric| Skew {
+                percent: metric.skew,
+                busiest: metric.max,
+                average: metric.avg,
+            })
+        };
+        Self {
+            now: of("numRecordsInPerSecond"),
+            total: of("numRecordsIn"),
+        }
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -51,14 +97,38 @@ struct JobAccumulators {
 }
 
 impl Client {
+    fn skew(&self, detail: &JobDetail) -> anyhow::Result<BTreeMap<String, VertexSkew>> {
+        let mut skew = BTreeMap::new();
+        for vertex in &detail.vertices {
+            let path = format!(
+                "/jobs/{}/vertices/{}/subtasks/metrics\
+                 ?get=numRecordsIn,numRecordsInPerSecond&agg=skew,max,avg",
+                detail.jid, vertex.id
+            );
+            let metrics: Vec<SkewMetric> = match self.get(&path) {
+                Ok(metrics) => metrics,
+                // One vertex answered oddly must not hide the others; without a connection
+                // each would wait for its own timeout.
+                Err(e) if is_bad_response(&e) => continue,
+                Err(e) => return Err(e),
+            };
+            if !metrics.is_empty() {
+                skew.insert(vertex.id.clone(), VertexSkew::from(metrics));
+            }
+        }
+        Ok(skew)
+    }
+
     /// `None` for the sections that show something else.
     pub(super) fn job_page(
         &self,
-        jid: &str,
+        detail: &JobDetail,
         section: JobSection,
         has_requirements: bool,
     ) -> Option<anyhow::Result<JobPage>> {
+        let jid = &detail.jid;
         match section {
+            JobSection::Skew => Some(self.skew(detail).map(JobPage::Skew)),
             JobSection::Configuration => Some(
                 self.get::<JobConfig>(&format!("/jobs/{jid}/config"))
                     .map(|config| {
@@ -102,8 +172,13 @@ mod tests {
             ),
         ]);
 
+        let detail = JobDetail {
+            jid: "j".into(),
+            ..JobDetail::default()
+        };
+
         let Some(Ok(JobPage::Configuration(config, Some(requirements)))) =
-            client.job_page("j", JobSection::Configuration, true)
+            client.job_page(&detail, JobSection::Configuration, true)
         else {
             panic!("expected the configuration");
         };
@@ -113,18 +188,53 @@ mod tests {
         );
         assert_eq!(requirements["v"].parallelism.upper_bound, 4);
         assert!(matches!(
-            client.job_page("j", JobSection::Configuration, false),
+            client.job_page(&detail, JobSection::Configuration, false),
             Some(Ok(JobPage::Configuration(_, None)))
         ));
         assert_eq!(config.user_config["input"].as_deref(), Some("orders"));
         assert_eq!(config.user_config["flag"], None);
 
         let Some(Ok(JobPage::Accumulators(accumulators))) =
-            client.job_page("j", JobSection::Accumulators, false)
+            client.job_page(&detail, JobSection::Accumulators, false)
         else {
             panic!("expected the accumulators");
         };
         assert_eq!(accumulators[0].value, "7");
-        assert!(client.job_page("j", JobSection::Vertices, false).is_none());
+        assert!(
+            client
+                .job_page(&detail, JobSection::Vertices, false)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn leaves_out_a_vertex_flink_has_not_measured() {
+        let client = serve(&[
+            (
+                "/jobs/j/vertices/a/subtasks/metrics?get=numRecordsIn,numRecordsInPerSecond&agg=skew,max,avg",
+                r#"[{"id":"numRecordsIn","max":59583.0,"avg":17500.0,"skew":100.0},
+                    {"id":"numRecordsInPerSecond","max":"NaN","avg":"NaN","skew":"NaN"}]"#,
+            ),
+            (
+                "/jobs/j/vertices/b/subtasks/metrics?get=numRecordsIn,numRecordsInPerSecond&agg=skew,max,avg",
+                "[]",
+            ),
+        ]);
+        let vertex = |id: &str| crate::api::Vertex {
+            id: id.into(),
+            ..Default::default()
+        };
+        let detail = JobDetail {
+            jid: "j".into(),
+            // Flink answers 404 for the last one.
+            vertices: vec![vertex("a"), vertex("b"), vertex("gone")],
+            ..JobDetail::default()
+        };
+
+        let skew = client.skew(&detail).unwrap();
+
+        assert_eq!(skew.len(), 1);
+        assert_eq!(skew["a"].total.percent, Some(100.0));
+        assert_eq!(skew["a"].now, Skew::default(), "not reported");
     }
 }

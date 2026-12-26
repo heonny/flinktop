@@ -90,7 +90,7 @@ pub fn render_panel(
     }
 }
 
-/// All tabs need 98 columns. On less, the first ones give way so that the selected one
+/// All tabs need 107 columns. On less, the first ones give way so that the selected one
 /// stays in view.
 fn tab_bar<'a>(detail: &JobDetail, vertex: &Vertex, selected: VertexTab, width: usize) -> Line<'a> {
     let number = format!(" #{} ", vertex_label(detail, &vertex.id));
@@ -258,7 +258,7 @@ mod tests {
 
         assert_eq!(first(VertexTab::Detail, 74), 0);
         assert_eq!(first(VertexTab::FlameGraph, 200), 0);
-        assert_eq!(first(VertexTab::FlameGraph, 74), 3);
-        assert_eq!(first(VertexTab::FlameGraph, 3), 8);
+        assert_eq!(first(VertexTab::FlameGraph, 74), 4);
+        assert_eq!(first(VertexTab::FlameGraph, 3), 9);
     }
 }

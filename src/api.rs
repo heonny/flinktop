@@ -1,3 +1,4 @@
+mod attempts;
 mod checkpoint;
 mod flamegraph;
 mod job;
@@ -5,9 +6,10 @@ mod metrics;
 mod nodes;
 mod vertex;
 
+pub use attempts::{AttemptCache, EarlierAttempts};
 pub use checkpoint::{CheckpointOperator, CheckpointSubtask, CheckpointSubtasks, OpenCheckpoint};
 pub use flamegraph::{FlameGraph, FlameMode, Frame};
-pub use job::{ExecutionConfig, JobPage, ResourceRequirements};
+pub use job::{ExecutionConfig, JobPage, ResourceRequirements, Skew, VertexSkew};
 pub use metrics::{VertexMetric, VertexMetrics};
 use nodes::encode_segment;
 pub use nodes::{
@@ -514,11 +516,12 @@ pub enum JobSection {
     CheckpointDetail(u64),
     Exceptions,
     Diagnosis,
-    /// With Accumulators and Graph, the pages of the Job section.
+    /// With Accumulators, Graph and Skew, the pages of the Job section.
     Configuration,
     Accumulators,
     /// The third page, drawn from the job detail alone.
     Graph,
+    Skew,
 }
 
 /// What the poller loads beyond the cluster and job overviews: the data of the open view.
@@ -644,6 +647,7 @@ pub struct JobCache {
     exceptions: Cached<Exceptions>,
     config: Cached<ClusterConfig>,
     open_checkpoint: OpenCheckpoint,
+    attempts: AttemptCache,
 }
 
 impl JobCache {
@@ -652,6 +656,8 @@ impl JobCache {
         // what can still change is read anew anyway.
         *self = Self {
             open_checkpoint: std::mem::take(&mut self.open_checkpoint),
+            // Attempts that have ended never change.
+            attempts: std::mem::take(&mut self.attempts),
             ..Self::default()
         };
     }
@@ -828,7 +834,7 @@ impl Client {
             };
             let panel = panel.and_then(|panel| {
                 let data = self
-                    .vertex_panel(jid, panel, open_checkpoint)?
+                    .vertex_panel(jid, panel, open_checkpoint, &mut cache.attempts)?
                     .map_err(to_message);
                 Some(LoadedPanel {
                     watch: panel.clone(),
@@ -844,7 +850,7 @@ impl Client {
                     .get_or_fetch("", false, || Ok(self.cluster_config()))
                     .is_ok_and(|config| config.uses_adaptive_scheduler());
             let page = self
-                .job_page(jid, watch.section, has_requirements)
+                .job_page(&detail, watch.section, has_requirements)
                 .map(|page| page.map_err(to_message));
             LoadedJob {
                 detail,
