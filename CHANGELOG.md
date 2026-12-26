@@ -4,6 +4,16 @@ What changed for users in each release. Versions follow
 [Semantic Versioning](https://semver.org/); before 1.0, a minor release may change keys or
 options.
 
+## 0.4.0 - 2026-12-26
+
+### Added
+
+- `Enter` on a checkpoint opens its details: acknowledgements, duration and size per
+  operator, and start delay, alignment, sync and async time per subtask.
+- `[` and `]` in the Checkpoints section show the job's whole checkpoint configuration.
+- A Job section, on `5`, with the job's execution configuration, user parameters and user
+  accumulators.
+
 ## 0.3.0 - 2026-12-26
 
 ### Added

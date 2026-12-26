@@ -76,15 +76,17 @@ and 30 ms added to each round trip. The JobManager's CPU use went from 5.5% to 7
 core with a round every 10 s. Time is the limit rather than load, so the check runs in a
 thread of its own.
 
-## M3: checkpoint and job details
+## M3: checkpoint and job details, done in v0.4.0
 
-| Web Dashboard | REST | Notes |
+Checked against Flink 2.0.0, 2.2.1 and 2.3.1.
+
+| Web Dashboard | REST | flinktop |
 |---|---|---|
-| Checkpoint › details per operator | `/jobs/:jid/checkpoints/details/:cid` | sizes, durations, ack progress |
-| Checkpoint › details per subtask | `.../details/:cid/subtasks/:vid` | alignment, sync and async time, persisted data |
-| Checkpoints › Configuration, all fields | `/jobs/:jid/checkpoints/config` | the summary already shows the main ones |
-| Job › Configuration | `/jobs/:jid/config` | execution config and user parameters |
-| Job › Accumulators | `/jobs/:jid/accumulators` | |
+| Checkpoint › details per operator | `/jobs/:jid/checkpoints/details/:cid` | done: `Enter` on a checkpoint |
+| Checkpoint › details per subtask | `.../details/:cid/subtasks/:vid` | done: panel under the operators |
+| Checkpoints › Configuration, all fields | `/jobs/:jid/checkpoints/config` | done: `[` and `]` in the Checkpoints section |
+| Job › Configuration | `/jobs/:jid/config` | done: Job section |
+| Job › Accumulators | `/jobs/:jid/accumulators` | done: `[` and `]` in the Job section |
 
 ## M4: JobManager and TaskManager configuration and metrics
 

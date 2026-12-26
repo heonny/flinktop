@@ -70,10 +70,10 @@ flinktop --lang ko                        # the diagnosis in Korean
 | Key | Action |
 |---|---|
 | `j` / `↓`, `k` / `↑` | Move selection |
-| `Enter` / `l` / `→` | Open the selected job, node or log file |
+| `Enter` / `l` / `→` | Open the selected job, checkpoint, node or log file |
 | `Tab` | Switch between the Jobs and Cluster views, a job's sections, or a node's tabs |
-| `1` to `4` | Jump to a job's section or a node's tab by number |
-| `[` / `]` | Switch the tab of the panel under the vertex table |
+| `1` to `5` | Jump to a job's section or a node's tab by number |
+| `[` / `]` | Switch the tab of the panel under the vertex table, or the page of the Checkpoints and Job sections |
 | `PageUp` / `PageDown` | Scroll the panel under a table, the Diagnosis section, or a page of text |
 | `g` / `G` | Jump to the top or the end of a log or thread dump |
 | `/`, `n` / `N` | Search a log or thread dump, ignoring the case of ASCII letters, then go to the next or previous match |
@@ -93,6 +93,17 @@ accumulators, and a timeline of the states each subtask went through.
 
 ![A running job's vertices, with the selected vertex in the panel](docs/img/job-running.png)
 
+`Enter` on a checkpoint opens it: which operators acknowledged it, how long each took and
+how much it stored, and for the selected operator the start delay, alignment, sync and async
+time of every subtask. `[` and `]` switch the checkpoint list to the job's checkpoint
+configuration, with each value under the option that sets it.
+
+![A failed checkpoint: the operators that never acknowledged it are red](docs/img/checkpoint.png)
+
+The Job section, on `5`, shows the job's execution configuration and user parameters, and
+with `[` and `]` its user accumulators. Flink itself hides the values of parameters whose
+names look like secrets, such as `db.password`.
+
 The Cluster view lists the JobManager, then each TaskManager with its slots, CPU load,
 heap and managed memory use, and last heartbeat; for a TaskManager, the panel shows its
 address, hardware and memory layout. `Enter` opens a node's log, stdout, log files and
@@ -109,7 +120,7 @@ as it usually does in containers, there are no log files to show; read them with
 The advice comes from fixed rules applied to the numbers flinktop reads, so the same
 numbers always give the same answer.
 
-![The Diagnosis section: a bottleneck with its evidence, steps and settings](docs/img/diagnosis.png)
+![The Diagnosis section: a bottleneck and the checkpoints failing behind it](docs/img/diagnosis.png)
 
 **In a job**, the line under its name states the most severe problem. The Vertices section
 marks a bottleneck with `●`, and the Diagnosis section, on `4`, lists every finding. It

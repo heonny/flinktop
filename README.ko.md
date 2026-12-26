@@ -65,10 +65,10 @@ flinktop --lang ko                        # 진단을 한국어로 표시
 | 키 | 동작 |
 |---|---|
 | `j` / `↓`, `k` / `↑` | 선택 이동 |
-| `Enter` / `l` / `→` | 선택한 job, 노드, log 파일 열기 |
+| `Enter` / `l` / `→` | 선택한 job, 체크포인트, 노드, log 파일 열기 |
 | `Tab` | Jobs와 Cluster 화면, job의 절, 노드의 탭 사이 전환 |
-| `1`부터 `4` | 번호로 job의 절이나 노드의 탭으로 바로 이동 |
-| `[` / `]` | vertex 표 아래 패널의 탭 전환 |
+| `1`부터 `5` | 번호로 job의 절이나 노드의 탭으로 바로 이동 |
+| `[` / `]` | vertex 표 아래 패널의 탭 전환, 또는 Checkpoints와 Job 절의 페이지 전환 |
 | `PageUp` / `PageDown` | 표 아래 패널이나 Diagnosis 절 스크롤, 또는 텍스트 한 페이지 이동 |
 | `g` / `G` | log나 thread dump의 맨 위 또는 맨 끝으로 이동 |
 | `/`, `n` / `N` | log나 thread dump 검색. ASCII 영문자는 대소문자를 구분하지 않으며, 다음이나 이전 결과로 이동 |
@@ -88,6 +88,16 @@ subtask가 거친 상태의 timeline입니다.
 
 ![실행 중인 job의 vertex와 선택한 vertex의 패널](docs/img/job-running.png)
 
+체크포인트에서 `Enter`를 누르면 상세 화면이 열립니다. 어느 operator가 응답했는지, 각각 얼마나
+걸리고 얼마나 저장했는지 보여 주고, 선택한 operator는 subtask마다 시작 지연, 정렬, sync, async 시간을
+보여 줍니다. 체크포인트 목록에서 `[`와 `]`를 누르면 job의 체크포인트 설정으로 바뀌며, 값마다 그 값을
+정하는 옵션 이름이 붙습니다.
+
+![실패한 체크포인트: 끝내 응답하지 않은 operator가 빨갛게 표시된 모습](docs/img/checkpoint.png)
+
+`5`로 여는 Job 절은 job의 실행 설정과 사용자 파라미터를 보여 주고, `[`와 `]`로 user accumulator로
+전환합니다. `db.password`처럼 이름이 비밀 값으로 보이는 파라미터는 Flink가 값을 가려서 보냅니다.
+
 Cluster 화면은 JobManager와 각 TaskManager를 나열하고, slot, CPU 부하, heap과 managed memory
 사용량, 마지막 heartbeat를 보여 줍니다. TaskManager를 선택하면 패널에 주소, 하드웨어, 메모리
 구성이 나옵니다. `Enter`를 누르면 노드의 log, stdout, log 파일, thread dump를 엽니다. 16 MB보다
@@ -102,7 +112,7 @@ Cluster 화면은 JobManager와 각 TaskManager를 나열하고, slot, CPU 부�
 
 진단은 flinktop이 읽은 수치에 정해진 규칙을 적용한 결과입니다. 수치가 같으면 답도 항상 같습니다.
 
-![Diagnosis 절: 병목의 근거, 할 일, 검토할 설정](docs/img/diagnosis.png)
+![Diagnosis 절: 병목과 그 때문에 실패하는 체크포인트](docs/img/diagnosis.png)
 
 **job 화면**에서는 job 이름 아래 줄에 가장 심각한 문제가 나옵니다. Vertices 절은 병목에 `●`를 붙이고,
 `4`로 여는 Diagnosis 절은 찾은 문제를 모두 보여 줍니다. 병목, back pressure, 체크포인트, 최근 1시간의

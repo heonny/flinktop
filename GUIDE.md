@@ -85,6 +85,22 @@ checkpoints are on, the tolerated failures, and the average and maximum duration
 size. The table below lists recent checkpoints; select a failed one to read its failure
 message in the panel.
 
+Press `Enter` on a slow or failed checkpoint to see where the time went:
+
+- **ACKED** in red marks the operators the checkpoint failed waiting for. When it
+  expired, the first of them in the list is where the barriers got stuck, so look at its
+  BUSY and BP. Otherwise the failure message and that TaskManager's log say more.
+- **DELAY** is how long a subtask waited for the first barrier. When it makes up most of
+  DURATION, the time was lost before this operator took its snapshot: the barrier waited
+  behind queued records, or an operator before it was slow to pass it on.
+- **ALIGN** is the wait for the barriers of the other inputs, and **SYNC** and **ASYNC** are
+  the time spent taking the snapshot and storing it. A long ASYNC with a large SIZE points
+  to the state's size or slow storage.
+
+Flink keeps only the last `web.checkpoints.history` checkpoints, 10 by default. flinktop
+keeps what it has already read of an open checkpoint, but cannot load more of it once Flink
+has dropped it.
+
 | What you see | What it means | What to do |
 |---|---|---|
 | Failures whose message says the checkpoint expired, and the maximum duration is near the timeout | The checkpoint could not finish in time. Under back pressure, barriers wait behind buffered data. | Fix the back pressure first, as above. Then consider unaligned checkpoints, or a longer timeout. |

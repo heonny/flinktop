@@ -80,6 +80,20 @@ job의 **Checkpoints** 절을 엽니다. 위쪽 요약에는 완료와 실패 �
 unaligned 체크포인트 사용 여부, 허용 실패 횟수, 평균과 최대 소요 시간과 크기가 나옵니다.
 아래 표는 최근 체크포인트 목록이고, 실패한 행을 선택하면 패널에서 실패 메시지를 읽을 수 있습니다.
 
+느리거나 실패한 체크포인트에서 `Enter`를 누르면 어디서 시간이 걸렸는지 볼 수 있습니다.
+
+- **ACKED**가 빨간 operator는 체크포인트가 끝내 응답을 받지 못한 곳입니다. 시간이 만료된
+  경우라면 목록에서 가장 위에 있는 빨간 operator에서 barrier가 막힌 것이니, 그 vertex의 BUSY와 BP를
+  확인하세요. 다른 이유로 실패했다면 실패 메시지와 그 TaskManager의 log를 보는 편이 낫습니다.
+- **DELAY**는 subtask가 첫 barrier를 기다린 시간입니다. DURATION의 대부분을 차지하면
+  이 operator가 snapshot을 만들기 전에 시간이 걸린 것입니다. barrier가 쌓인 레코드 뒤에서 기다렸거나,
+  앞단 operator가 barrier를 늦게 넘긴 경우입니다.
+- **ALIGN**은 나머지 입력의 barrier를 기다린 시간이고, **SYNC**와 **ASYNC**는 snapshot을 만들고
+  저장한 시간입니다. ASYNC가 길고 SIZE가 크면 state 크기나 느린 저장소를 의심하세요.
+
+Flink는 최근 `web.checkpoints.history`개의 체크포인트만 보관하며 기본값은 10입니다. flinktop은 열어 둔
+체크포인트에서 이미 읽은 내용을 유지하지만, Flink가 지운 뒤에는 더 읽어 올 수 없습니다.
+
 | 보이는 것 | 의미 | 할 일 |
 |---|---|---|
 | 실패 메시지에 체크포인트가 만료되었다고 나오고, 최대 소요 시간이 timeout에 가까움 | 체크포인트가 제시간에 끝나지 못했습니다. back pressure가 있으면 barrier가 쌓인 데이터 뒤에서 기다립니다. | 앞 절의 방법으로 back pressure부터 해결합니다. 그다음 unaligned 체크포인트나 더 긴 timeout을 검토합니다. |
