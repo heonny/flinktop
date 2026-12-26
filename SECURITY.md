@@ -6,9 +6,10 @@ Fixes go into the latest release only.
 
 ## Reporting a vulnerability
 
-Please do not describe the vulnerability in a public issue. Open an
-[issue](https://github.com/heonny/flinktop/issues/new) that only says you have a security
-report, and the maintainer will arrange a private way to send the details.
+Please do not open a public issue. Report it privately through
+[GitHub's form](https://github.com/heonny/flinktop/security/advisories/new), which only the
+maintainer can read. Include the flinktop version, what an attacker could do, and the steps
+to reproduce it.
 
 ## What flinktop does and does not protect
 
