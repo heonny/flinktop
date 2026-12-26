@@ -78,6 +78,7 @@ pub struct JobDetail {
     pub state: String,
     #[serde(rename = "job-type")]
     pub job_type: String,
+    pub start_time: i64,
     pub duration: i64,
     /// The JobManager's clock when it answered.
     pub now: i64,
@@ -928,8 +929,19 @@ impl Client {
             .get(&url)
             .call()
             .and_then(|mut response| response.body_mut().read_json())
-            .with_context(|| format!("GET {url}"))
+            .with_context(|| format!("GET {}", without_credentials(&url)))
     }
+}
+
+/// For the screen, which others may see: `http://user:password@host` without the user.
+pub fn without_credentials(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_owned();
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, path) = rest.split_at(end);
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    format!("{scheme}://{host}{path}")
 }
 
 /// Usually the cluster has a certificate of its own, which no public authority signed.
@@ -1093,6 +1105,24 @@ pub(crate) mod tests {
             }
         });
         Client::new(&url, Duration::from_secs(5), TlsConfig::default())
+    }
+
+    #[test]
+    fn credentials_in_the_address_are_not_shown() {
+        for (url, shown) in [
+            ("http://me:p@ss@flink:8081/a@b", "http://flink:8081/a@b"),
+            ("https://flink:8081", "https://flink:8081"),
+            ("flink", "flink"),
+        ] {
+            assert_eq!(without_credentials(url), shown);
+        }
+        let client = Client::new(
+            "http://me:secret@127.0.0.1:1",
+            Duration::from_secs(1),
+            TlsConfig::default(),
+        );
+        let error = client.get::<JobDetail>("/jobs/1").unwrap_err();
+        assert!(!format!("{error:#}").contains("secret"), "{error:#}");
     }
 
     #[test]

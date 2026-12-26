@@ -1,0 +1,209 @@
+#!/bin/sh
+# Checks the actions that change a cluster, and that nothing else does. It starts a cluster
+# of its own and takes no address, so that it can never act on a real one.
+#
+# usage: tools/smoke-actions.sh <flinktop binary> <flink image>
+#
+# Needs docker, tmux, python3, and a host that reaches containers by address, as Linux does.
+set -eu
+
+binary=$1
+image=$2
+name="flinktop-actions-$$"
+session=$name
+work=$(mktemp -d)
+log=$work/requests
+lose=$work/lose
+: > "$log"
+
+clean_up() {
+    tmux kill-session -t "$session" 2>/dev/null || true
+    [ -z "${recorder:-}" ] || kill "$recorder" 2>/dev/null || true
+    docker rm -f "$name-jobmanager" "$name-taskmanager" >/dev/null 2>&1 || true
+    rm -f "${work:?}/requests" "${work:?}/lose" "${work:?}/port"
+    rmdir "$work" 2>/dev/null || true
+}
+trap clean_up EXIT
+# Not every sh runs the EXIT trap when a signal ends it.
+trap 'exit 1' INT TERM HUP
+
+screen() { tmux capture-pane -p -t "$session"; }
+
+fail() {
+    echo "FAIL $1"
+    screen || true
+    grep -v '^GET ' "$log" || true
+    exit 1
+}
+
+press() {
+    for key in "$@"; do
+        tmux send-keys -t "$session" "$key"
+        sleep 0.2
+    done
+}
+
+expect() {
+    tries=0
+    until screen | grep -Eq "$2"; do
+        tries=$((tries + 1))
+        [ "$tries" -lt 60 ] || fail "$1: no match for: $2"
+        sleep 0.5
+    done
+    echo "ok   $1"
+}
+
+# Requests that are not GET, since the start.
+expect_changes() {
+    count=$(grep -vc '^GET ' "$log" || true)
+    [ "$count" = "$2" ] || fail "$1: $count requests could change the cluster, not $2"
+    echo "ok   $1"
+}
+
+start_flinktop() {
+    tmux kill-session -t "$session" 2>/dev/null || true
+    # tmux joins the arguments into one shell command.
+    tmux -u new-session -d -s "$session" -x 100 -y 40 \
+        "$binary --url http://127.0.0.1:$port --interval 1 $*; echo HAS QUIT; sleep 60"
+    expect "jobs${1:+ with $1}" 'RUNNING +State machine job'
+    press Enter
+    expect "job" 'Vertices \('
+}
+
+open_question() {
+    press x
+    expect "menu" 'It asks before it sends'
+    press Enter
+    expect "question" 'Type yes and enter'
+    # It ignores keys for half a second.
+    sleep 0.7
+}
+
+# The keys that send a checkpoint, without looking at the screen.
+send_blindly() {
+    press x Enter
+    sleep 2
+    press y e s Enter
+    sleep 2
+}
+
+docker run -d --name "$name-jobmanager" "$image" sh -c \
+    'export FLINK_PROPERTIES="jobmanager.rpc.address: $(hostname -i)"; exec /docker-entrypoint.sh jobmanager' >/dev/null
+address=$(docker inspect -f '{{.NetworkSettings.IPAddress}}' "$name-jobmanager" 2>/dev/null || true)
+[ -n "$address" ] || address=$(docker inspect \
+    -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$name-jobmanager")
+docker run -d --name "$name-taskmanager" \
+    -e FLINK_PROPERTIES="jobmanager.rpc.address: $address" "$image" taskmanager >/dev/null
+tries=0
+until docker logs "$name-jobmanager" 2>&1 | grep -q 'Registering TaskManager'; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 60 ] || fail "the TaskManager did not register"
+    sleep 1
+done
+job=$(docker exec "$name-jobmanager" ./bin/flink run -d examples/streaming/StateMachineExample.jar \
+    2>/dev/null | grep -Eo '[0-9a-f]{32}' | tail -1)
+# Another network could have a machine at the address of the container.
+python3 -c 'import sys, urllib.request as u; u.urlopen(f"http://{sys.argv[1]}:8081/jobs/{sys.argv[2]}")' \
+    "$address" "${job:?}" || fail "$address is not the cluster this script started"
+
+python3 "$(dirname "$0")/record-requests.py" "$address:8081" "$log" "$lose" > "$work/port" &
+recorder=$!
+tries=0
+until [ -s "$work/port" ]; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 50 ] || fail "the recorder did not start"
+    sleep 0.1
+done
+port=$(cat "$work/port")
+
+start_flinktop
+send_blindly
+for section in 2 3 4 5 1; do
+    press "$section" x Enter y e s Enter Escape Enter
+done
+keys='a b c d e f g h i j k l m n o p r s t u v w x y z Enter Tab Up Down Right [ ] G PageDown'
+# From the job, then from the cluster, then from the logs of a node.
+for start in '' 'Escape Escape Tab' 'Enter'; do
+    # shellcheck disable=SC2086
+    press $start $keys
+done
+screen | grep -q 'HAS QUIT' && start_flinktop
+if screen | grep -q 'ACTIONS ON\|x actions'; then fail "actions are offered without the flag"; fi
+expect_changes "nothing is sent without the flag" 0
+
+start_flinktop --allow-actions
+expect "the header says so" 'ACTIONS ON'
+press Escape
+sleep 0.5
+press x
+sleep 0.5
+if screen | grep -q 'It asks before'; then fail "the list of jobs offers actions"; fi
+expect "the header says so in the list too" "ACTIONS ON +http://127.0.0.1:$port"
+press Enter
+expect "job" 'Vertices \('
+open_question
+press n o Enter
+expect "another word is refused" 'That does not match'
+press Escape
+open_question
+printf 'yes\n' | tmux load-buffer -b "$session" -
+tmux paste-buffer -p -d -b "$session" -t "$session"
+sleep 0.5
+expect "pasted text is ignored" 'Type yes and enter to send: _'
+# As on Windows, where nothing marks pasted text.
+printf 'yes\n' | tmux load-buffer -b "$session" -
+tmux paste-buffer -d -b "$session" -t "$session"
+expect "nor is unmarked pasted text" 'Several keys arrived at once'
+press y e s
+tmux resize-window -t "$session" -x 100 -y 12
+expect "a small terminal takes no answer" 'Enlarge it to go on'
+press Enter
+tmux resize-window -t "$session" -x 100 -y 40
+expect "the answer starts over" 'Type yes and enter to send: _'
+press Escape
+sleep 1
+expect_changes "nothing is sent without a full confirmation" 0
+
+# The same keys as without the flag, so that those did prove something.
+send_blindly
+expect "checkpoint" 'checkpoint succeeded: checkpoint [0-9]+'
+expect_changes "one request for one checkpoint" 1
+
+first=$(screen | grep -Eo 'succeeded: checkpoint [0-9]+')
+touch "$lose"
+open_question
+press y e s Enter
+expect "a lost answer is not called a failure" 'checkpoint unknown whether it ran'
+press q
+expect "quitting asks once more" 'q again to quit'
+press j
+rm -f "${lose:?}"
+tries=0
+# The state is asked for by the id chosen before sending.
+until screen | grep -E 'succeeded: checkpoint [0-9]+' | grep -qv "$first"; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 60 ] || fail "the outcome of a lost answer"
+    sleep 0.5
+done
+echo "ok   the outcome of a lost answer"
+expect_changes "a lost answer does not repeat the request" 2
+
+touch "$lose"
+open_question
+press y e s Enter
+expect "another lost answer" 'checkpoint unknown whether it ran'
+press Escape Escape
+expect "leaving the list asks once more too" 'q again to quit'
+press Escape
+expect "quit" 'HAS QUIT'
+expect "what was sent stays on the terminal" 'trigger id [0-9a-f]{32}'
+expect "and that it may still run" 'It may still run'
+expect_changes "quitting sends nothing" 3
+
+start_flinktop --allow-actions
+open_question
+press y e s Enter
+expect "one more lost answer" 'checkpoint unknown whether it ran'
+press x C-c
+expect "Ctrl-C quits at once, also from the dialog" 'HAS QUIT'
+expect "and leaves the same trace" 'It may still run'

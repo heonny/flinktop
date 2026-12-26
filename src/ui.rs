@@ -1,3 +1,4 @@
+mod actions;
 mod advice;
 mod checkpoint_detail;
 mod checkpoints;
@@ -48,6 +49,19 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     .areas(frame.area());
 
     frame.render_widget(header_line(app), header);
+    let target = app.target();
+    let report = match (&target, &app.desk) {
+        (Some(target), Some(desk)) => desk.latest_for(target),
+        _ => None,
+    };
+    let [body, report_area] = Layout::vertical([
+        Constraint::Fill(1),
+        Constraint::Length(report.is_some().into()),
+    ])
+    .areas(body);
+    if let Some(report) = report {
+        frame.render_widget(actions::report_line(report), report_area);
+    }
     if let View::Node(view) = &mut app.view {
         let config = app.snapshot.as_ref().and_then(loaded_config);
         node::render(frame, body, view, Clock::of(config));
@@ -118,6 +132,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             None => frame.render_widget(message(format!("Loading job {}...", watch.jid)), body),
         },
         (View::Node(_), Some(_)) => unreachable!("drawn above"),
+    }
+    if let Some(desk) = &mut app.desk
+        && let Some(dialog) = &desk.dialog
+    {
+        desk.is_dialog_complete = actions::render(frame, body, dialog, &app.url);
     }
     frame.render_widget(status_line(app), status);
 }
@@ -483,10 +502,11 @@ fn format_rate(per_sec: Option<f64>) -> String {
 }
 
 fn header_line(app: &App) -> Line<'static> {
-    let mut spans = vec![
-        " flinktop ".bold().reversed(),
-        format!(" {}", app.url).into(),
-    ];
+    let mut spans = vec![" flinktop ".bold().reversed()];
+    if app.desk.is_some() {
+        spans.push(" ACTIONS ON ".bold().white().on_red());
+    }
+    spans.push(format!(" {}", app.url).into());
     if let Some(snapshot) = &app.snapshot {
         spans.extend(cluster_spans(&snapshot.cluster));
     }
@@ -596,6 +616,10 @@ fn placeholder(app: &App) -> Paragraph<'_> {
 }
 
 fn status_line(app: &App) -> Line<'_> {
+    if app.desk.as_ref().is_some_and(|desk| desk.is_quitting) {
+        let text = " An action is not over; quitting does not stop it. q again to quit ";
+        return Line::from(text.yellow().bold());
+    }
     let keys = match &app.view {
         View::Jobs => " q quit  j/k move  enter open  tab cluster  r refresh ",
         View::Cluster => " esc back  tab jobs  j/k move  enter logs  pgup/pgdn panel  q quit  r refresh ",
@@ -650,14 +674,20 @@ fn status_line(app: &App) -> Line<'_> {
         }
     }
     .fg(MUTED);
+    let actions = match (&app.view, &app.desk) {
+        (View::JobDetail(_), Some(_)) => " x actions",
+        _ => "",
+    };
     match (&app.last_error, app.last_update) {
         (Some(error), Some(at)) => Line::from(vec![
             format!(" ERROR {error} (data is {}s old) ", at.elapsed().as_secs()).red(),
+            actions.into(),
             keys,
         ]),
         (Some(error), None) => Line::from(vec![format!(" ERROR {error} ").red(), keys]),
         (None, Some(at)) => Line::from(vec![
             format!(" updated {}s ago ", at.elapsed().as_secs()).into(),
+            actions.into(),
             keys,
         ]),
         (None, None) => Line::from(keys),

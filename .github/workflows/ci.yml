@@ -83,6 +83,12 @@ jobs:
             tools/smoke.sh target/debug/flinktop http://localhost:8081
           fi
 
+      - name: Trigger checkpoints on a cluster of its own
+        if: ${{ !matrix.tls }}
+        env:
+          IMAGE: flink:${{ matrix.flink }}
+        run: tools/smoke-actions.sh target/debug/flinktop "$IMAGE"
+
   static:
     name: Build a static Linux binary
     runs-on: ubuntu-24.04

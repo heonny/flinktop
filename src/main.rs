@@ -1,3 +1,4 @@
+mod actions;
 mod api;
 mod diagnosis;
 mod history;
@@ -14,9 +15,15 @@ use std::time::{Duration, Instant};
 
 use clap::Parser;
 use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers,
+};
+use ratatui::crossterm::execute;
 use ratatui::widgets::TableState;
 
+use actions::desk::Desk;
+use actions::{Actions, Target};
 use api::{
     CheckpointEntry, Client, ExceptionEntry, FlameMode, Focus, Job, JobCache, JobSection, Node,
     PanelData, PanelTab, PanelWatch, Snapshot, Vertex, VertexTab, Watch, WatchedJob,
@@ -40,6 +47,10 @@ struct Args {
     /// Language of the diagnosis; everything else stays in English
     #[arg(long, value_enum, default_value_t = Lang::En)]
     lang: Lang,
+
+    /// Offer actions that change the cluster, each after a confirmation. Needs --url
+    #[arg(long, requires = "url")]
+    allow_actions: bool,
 
     #[command(flatten)]
     tls: tls::TlsArgs,
@@ -126,6 +137,8 @@ pub struct App {
     pub scanned_jobs: BTreeMap<String, ScannedJob>,
     scan_valid_for: Duration,
     pub lang: Lang,
+    /// `None` without `--allow-actions`: nothing can then change the cluster.
+    pub desk: Option<Desk>,
 }
 
 /// The latest snapshot can still carry the previously watched job or section until the
@@ -156,6 +169,54 @@ impl App {
                 .get(row - 1)
                 .map(|tm| Node::TaskManager(tm.id.clone())),
         }
+    }
+
+    /// The open job, once it has loaded.
+    pub fn target(&self) -> Option<Target> {
+        let watched = watched_for(&self.view, self.snapshot.as_ref())?;
+        let detail = &watched.loaded.as_ref().ok()?.detail;
+        Some(Target {
+            jid: detail.jid.clone(),
+            name: detail.name.clone(),
+            start_time: detail.start_time,
+        })
+    }
+
+    fn open_actions(&mut self) {
+        if let Some(target) = self.target()
+            && let Some(desk) = &mut self.desk
+        {
+            desk.open(target);
+        }
+    }
+
+    fn has_dialog(&self) -> bool {
+        self.desk.as_ref().is_some_and(|desk| desk.dialog.is_some())
+    }
+
+    fn discard_dialog_keys(&mut self) {
+        if let Some(dialog) = self.desk.as_mut().and_then(|desk| desk.dialog.as_mut()) {
+            dialog.discard_burst();
+        }
+    }
+
+    /// Whether the key was for the actions dialog, which hides everything else.
+    fn take_dialog_key(&mut self, key: KeyEvent, now: Instant) -> bool {
+        let asks_to_quit = key.code == KeyCode::Char('q')
+            || (key.code == KeyCode::Esc && matches!(self.view, View::Jobs));
+        let Some(desk) = &mut self.desk else {
+            return false;
+        };
+        if !asks_to_quit || desk.dialog.is_some() {
+            desk.is_quitting = false;
+        }
+        let is_open = desk.dialog.is_some();
+        desk.handle_key(key, now);
+        is_open
+    }
+
+    fn may_quit(&mut self) -> bool {
+        !self.desk.as_mut().is_some_and(Desk::holds_quit)
     }
 
     fn open(&mut self, watch: Watch) {
@@ -598,12 +659,19 @@ fn main() -> anyhow::Result<()> {
     let scan_client = new_client(interval.max(Duration::from_secs(5)));
     let (scans, scan_targets) = scan::spawn_scanner(scan_client, interval);
     let (fetched, fetches) = node::spawn_fetcher(new_client(NODE_FETCH_TIMEOUT));
+    let desk = args.allow_actions.then(|| {
+        let timeout = interval.max(Duration::from_secs(10));
+        Desk::new(Actions::new(&args.url, timeout, tls.clone()))
+    });
 
     let mut app = App {
         url: if args.tls.insecure {
-            format!("(certificate not checked) {}", args.url)
+            format!(
+                "(certificate not checked) {}",
+                api::without_credentials(&args.url)
+            )
         } else {
-            args.url
+            api::without_credentials(&args.url)
         },
         view: View::Jobs,
         snapshot: None,
@@ -625,6 +693,7 @@ fn main() -> anyhow::Result<()> {
         scanned_jobs: BTreeMap::new(),
         scan_valid_for: SCAN_VALID_FOR.max(interval * 2),
         lang: args.lang,
+        desk,
     };
 
     let mut terminal = ratatui::init();
@@ -638,6 +707,9 @@ fn main() -> anyhow::Result<()> {
     };
     let outcome = run(&mut terminal, &mut app, &channels, interval);
     ratatui::restore();
+    if let Some(desk) = &app.desk {
+        print!("{}", desk.farewell());
+    }
     outcome
 }
 
@@ -673,6 +745,49 @@ fn spawn_poller(
     (result_rx, command_tx)
 }
 
+/// Has the terminal mark pasted text while the actions dialog is open, which must not take
+/// it for typing. Ends with the event loop, also when that panics.
+struct PasteMarks(bool);
+
+impl PasteMarks {
+    /// A terminal that cannot do it is no reason to stop: pasted keys arrive together,
+    /// which the dialog does not accept either.
+    fn set(&mut self, on: bool) {
+        if on != self.0 {
+            self.0 = on;
+            let _ = if on {
+                execute!(std::io::stdout(), EnableBracketedPaste)
+            } else {
+                execute!(std::io::stdout(), DisableBracketedPaste)
+            };
+        }
+    }
+}
+
+impl Drop for PasteMarks {
+    fn drop(&mut self) {
+        self.set(false);
+    }
+}
+
+fn is_interrupt_key(key: KeyEvent) -> bool {
+    key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL)
+}
+
+/// Drops what is waiting. Returns whether keys were among it, and whether Ctrl-C was.
+fn drain_keys() -> std::io::Result<(bool, bool)> {
+    let (mut has_keys, mut has_interrupt) = (false, false);
+    while event::poll(Duration::ZERO)? {
+        if let Event::Key(key) = event::read()?
+            && key.kind == KeyEventKind::Press
+        {
+            has_keys = true;
+            has_interrupt |= is_interrupt_key(key);
+        }
+    }
+    Ok((has_keys, has_interrupt))
+}
+
 struct Channels {
     results: Receiver<PollResult>,
     commands: Sender<PollerCommand>,
@@ -698,7 +813,12 @@ fn run(
     } = channels;
     // What the poller was last told to load; it starts on the overview by itself.
     let mut focus = Focus::Overview;
+    let mut paste_marks = PasteMarks(false);
     loop {
+        if let Some(desk) = &mut app.desk {
+            desk.poll();
+            paste_marks.set(desk.dialog.is_some());
+        }
         while let Ok(result) = results.try_recv() {
             app.apply(result);
             if let Some(targets) = app.scan_targets() {
@@ -726,6 +846,9 @@ fn run(
             view.poll(interval, fetches);
         }
         terminal.draw(|frame| ui::draw(frame, app))?;
+        if let Some(desk) = &mut app.desk {
+            desk.drawn(Instant::now());
+        }
 
         if !event::poll(Duration::from_millis(100))? {
             continue;
@@ -736,12 +859,30 @@ fn run(
         if key.kind != KeyEventKind::Press {
             continue;
         }
+        let is_interrupt = is_interrupt_key(key);
+        if !is_interrupt && app.has_dialog() {
+            let (is_burst, has_interrupt) = drain_keys()?;
+            if has_interrupt {
+                return Ok(());
+            }
+            if is_burst {
+                app.discard_dialog_keys();
+                continue;
+            }
+        }
+        if !is_interrupt && app.take_dialog_key(key, Instant::now()) {
+            continue;
+        }
         let typing = app.metric_input.is_some()
             || matches!(&app.view, View::Node(view) if view.search_input.is_some());
-        if (key.code == KeyCode::Char('q') && !typing)
-            || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL))
-        {
+        if is_interrupt {
             return Ok(());
+        }
+        if key.code == KeyCode::Char('q') && !typing {
+            if app.may_quit() {
+                return Ok(());
+            }
+            continue;
         }
         if app.metric_input.is_some() {
             app.type_filter(key);
@@ -761,7 +902,18 @@ fn run(
             (_, KeyCode::Char('r')) => {
                 let _ = commands.send(PollerCommand::RefreshNow);
             }
-            (View::Jobs, KeyCode::Esc) => return Ok(()),
+            (View::Jobs, KeyCode::Esc) => {
+                if app.may_quit() {
+                    return Ok(());
+                }
+            }
+            (View::JobDetail(_), KeyCode::Char('x')) => {
+                app.open_actions();
+                // Typed before the menu was there.
+                if drain_keys()?.1 {
+                    return Ok(());
+                }
+            }
             (View::Jobs, KeyCode::Tab) => {
                 app.panel_scroll = 0;
                 app.view = View::Cluster;
@@ -963,7 +1115,61 @@ mod tests {
             scanned_jobs: BTreeMap::new(),
             scan_valid_for: SCAN_VALID_FOR,
             lang: Lang::En,
+            desk: None,
         }
+    }
+
+    fn app_on_a_job(state: &str) -> App {
+        let watch = Watch {
+            jid: "3f9a1c".into(),
+            section: JobSection::Vertices,
+        };
+        let mut app = app();
+        app.view = View::JobDetail(watch.clone());
+        app.snapshot = Some(snapshot(None, Some((watch, state))));
+        let tls = Default::default();
+        let actions = Actions::new("http://127.0.0.1:1", Duration::from_secs(1), tls);
+        app.desk = Some(Desk::new(actions));
+        app
+    }
+
+    #[test]
+    fn the_dialog_opens_only_on_a_job_and_with_the_flag() {
+        let is_open = |app: &mut App| {
+            app.open_actions();
+            app.desk.as_ref().is_some_and(|desk| desk.dialog.is_some())
+        };
+        assert!(is_open(&mut app_on_a_job("RUNNING")));
+
+        let mut without_flag = app_on_a_job("RUNNING");
+        without_flag.desk = None;
+        assert!(!is_open(&mut without_flag));
+        let mut elsewhere = app_on_a_job("RUNNING");
+        elsewhere.view = View::Jobs;
+        assert!(!is_open(&mut elsewhere));
+    }
+
+    #[test]
+    fn the_open_dialog_takes_every_key() {
+        let mut app = app_on_a_job("RUNNING");
+        let now = Instant::now();
+        assert!(!app.take_dialog_key(KeyCode::Char('q').into(), now));
+        app.open_actions();
+        assert!(app.take_dialog_key(KeyCode::Char('q').into(), now));
+        assert!(app.take_dialog_key(KeyCode::Esc.into(), now));
+        assert!(!app.take_dialog_key(KeyCode::Char('q').into(), now));
+    }
+
+    #[test]
+    fn actions_need_the_flag_and_an_address_given_with_it() {
+        let parse = |args: &[&str]| Args::try_parse_from([&["flinktop"], args].concat());
+        assert!(!parse(&["--url", "http://a"]).unwrap().allow_actions);
+        assert!(parse(&["--allow-actions"]).is_err());
+        assert!(
+            parse(&["--url", "http://a", "--allow-actions"])
+                .unwrap()
+                .allow_actions
+        );
     }
 
     fn snapshot(taskmanagers: Option<&[&str]>, watched: Option<(Watch, &str)>) -> Snapshot {
