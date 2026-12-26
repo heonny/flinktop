@@ -6,7 +6,7 @@ use ratatui::widgets::{Block, Paragraph, Row, Table, TableState, Tabs};
 use unicode_width::UnicodeWidthStr;
 
 use super::{MUTED, column_widths, ellipsize, fitted_row, format_ago, format_bytes, message};
-use crate::api::{LogFile, NodeTab};
+use crate::api::{LogFile, NodeTab, Profile};
 use crate::node::{NodeBody, NodeView};
 use crate::viewer::TextViewer;
 
@@ -65,7 +65,21 @@ pub fn render(frame: &mut Frame, area: Rect, view: &mut NodeView) {
     match &mut view.body {
         NodeBody::Loading => frame.render_widget(message(format!("Loading {title}...")), content),
         NodeBody::Failed(error) => frame.render_widget(message(error.as_str().yellow()), content),
-        NodeBody::Files(files) => render_files(frame, content, files, &mut view.files),
+        NodeBody::Files(files, profiles) => {
+            let runs = profiles.as_deref().map_or(0, <[Profile]>::len);
+            let height = match runs {
+                0 => 0,
+                runs => u16::try_from(runs + 3)
+                    .unwrap_or(u16::MAX)
+                    .min(content.height / 2),
+            };
+            let [files_area, profiles_area] =
+                Layout::vertical([Constraint::Fill(1), Constraint::Length(height)]).areas(content);
+            render_files(frame, files_area, files, &mut view.files);
+            if let Some(profiles) = profiles.as_deref().filter(|p| !p.is_empty()) {
+                render_profiles(frame, profiles_area, profiles);
+            }
+        }
         NodeBody::Text {
             viewer,
             total_bytes,
@@ -113,6 +127,34 @@ fn render_files(frame: &mut Frame, area: Rect, files: &[LogFile], selection: &mu
         .block(Block::bordered().title(format!(" Log files ({}) ", files.len())))
         .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED));
     frame.render_stateful_widget(table, area, selection);
+}
+
+/// The latest runs; the results are HTML files, which the Web Dashboard downloads.
+fn render_profiles(frame: &mut Frame, area: Rect, profiles: &[Profile]) {
+    let widths = [
+        Constraint::Fill(1),
+        Constraint::Length(10),
+        Constraint::Length(9),
+        Constraint::Length(8),
+        Constraint::Length(12),
+    ];
+    let columns = column_widths(area, &widths);
+    let rows = profiles.iter().map(|profile| {
+        let result = profile.output_file.as_deref();
+        let result = result.or(profile.message.as_deref()).unwrap_or("-");
+        let cells: [Span; 5] = [
+            result.into(),
+            profile.status.as_str().into(),
+            profile.mode.as_str().into(),
+            format!("{}s", profile.duration).into(),
+            format_ago(profile.trigger_time).into(),
+        ];
+        fitted_row(cells, &columns)
+    });
+    let table = Table::new(rows, widths)
+        .header(Row::new(["RESULT", "STATUS", "MODE", "DURATION", "STARTED"]).bold())
+        .block(Block::bordered().title(format!(" Profiler runs ({}) ", profiles.len())));
+    frame.render_widget(table, area);
 }
 
 fn render_text(

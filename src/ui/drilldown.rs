@@ -23,35 +23,68 @@ struct Body<'a> {
     empty: &'static str,
 }
 
-/// `panel` once it holds the wanted vertex and tab: the snapshot still carries the previous
-/// ones until the poller catches up.
-pub fn render_loaded(
+/// The data of `panel` once it holds the wanted vertex and tab: the snapshot still carries
+/// the previous ones until the poller catches up. Until then, and after an error, this
+/// draws a message instead.
+pub fn loaded_data<'a>(
     frame: &mut Frame,
     area: Rect,
-    block: Block,
-    (vertex_id, tab): (&str, PanelTab),
-    panel: Option<&LoadedPanel>,
-    scroll: &mut u16,
-) {
-    let loaded = panel.filter(|p| p.watch.tab == tab && p.watch.vertex_id == vertex_id);
+    block: &Block,
+    (vertex_id, tab): (&str, &PanelTab),
+    panel: Option<&'a LoadedPanel>,
+) -> Option<&'a PanelData> {
+    let loaded = panel.filter(|p| p.watch.tab == *tab && p.watch.vertex_id == vertex_id);
     match loaded.map(|panel| &panel.data) {
-        None => frame.render_widget(Paragraph::new("Loading...").block(block), area),
+        None => {
+            let text = Paragraph::new("Loading...").block(block.clone());
+            frame.render_widget(text, area);
+            None
+        }
         Some(Err(error)) => {
             let title = match tab {
                 PanelTab::Vertex(tab) => tab.title(),
+                PanelTab::Metrics(_) => "the metrics",
+                PanelTab::FlameGraph(_) => "the flame graph",
                 PanelTab::Checkpoint(_) => "the subtasks",
             };
             let text = format!("Could not load {title}: {error}").red();
             let message = Paragraph::new(text).wrap(Wrap { trim: true });
-            frame.render_widget(message.block(block), area);
+            frame.render_widget(message.block(block.clone()), area);
+            None
         }
-        Some(Ok(data)) => render(frame, area, block, data, scroll),
+        Some(Ok(data)) => Some(data),
     }
 }
 
+pub struct ScrollTable<'a> {
+    pub header: &'a [&'static str],
+    pub rows: Vec<Row<'a>>,
+    pub widths: Vec<Constraint>,
+}
+
+/// A table without a selected row; `scroll` is the first row on screen.
+pub fn render_scroll_table(
+    frame: &mut Frame,
+    area: Rect,
+    mut block: Block,
+    table: ScrollTable,
+    scroll: &mut u16,
+) {
+    let rows = u16::try_from(table.rows.len()).unwrap_or(u16::MAX);
+    let borders_and_header = 3;
+    if let Some(range) = clamp_scroll(scroll, rows, area.height.saturating_sub(borders_and_header))
+    {
+        block = block.title_bottom(Line::from(format!(" {range}")).right_aligned());
+    }
+    let table = Table::new(table.rows, table.widths)
+        .header(Row::new(table.header.iter().copied()).bold())
+        .block(block);
+    let mut state = TableState::new().with_offset(usize::from(*scroll));
+    frame.render_stateful_widget(table, area, &mut state);
+}
+
 /// A panel tab as a table of the vertex's subtasks, or whatever else the tab lists.
-/// No row is selected; `scroll` is the first row on screen.
-fn render(frame: &mut Frame, area: Rect, block: Block, data: &PanelData, scroll: &mut u16) {
+pub fn render(frame: &mut Frame, area: Rect, block: Block, data: &PanelData, scroll: &mut u16) {
     let (header, widths) = layout(data);
     let body = body(data, &column_widths(area, &widths));
     if body.rows.is_empty() {
@@ -63,17 +96,12 @@ fn render(frame: &mut Frame, area: Rect, block: Block, data: &PanelData, scroll:
     if let Some(note) = body.note {
         block = block.title_bottom(note);
     }
-    let rows = u16::try_from(body.rows.len()).unwrap_or(u16::MAX);
-    let borders_and_header = 3;
-    if let Some(range) = clamp_scroll(scroll, rows, area.height.saturating_sub(borders_and_header))
-    {
-        block = block.title_bottom(Line::from(format!(" {range}")).right_aligned());
-    }
-    let table = Table::new(body.rows, widths)
-        .header(Row::new(header.iter().copied()).bold())
-        .block(block);
-    let mut state = TableState::new().with_offset(usize::from(*scroll));
-    frame.render_stateful_widget(table, area, &mut state);
+    let table = ScrollTable {
+        header: &header,
+        rows: body.rows,
+        widths,
+    };
+    render_scroll_table(frame, area, block, table, scroll);
 }
 
 fn checkpoint_cells(subtask: &CheckpointSubtask) -> [Span<'static>; 9] {
@@ -164,6 +192,8 @@ fn layout(data: &PanelData) -> (Vec<&'static str>, Vec<Constraint>) {
                 Fill(1),
             ],
         ),
+        // Drawn by modules of their own.
+        PanelData::Metrics(_) | PanelData::FlameGraph(_) => (&[], &[]),
         PanelData::Timeline(_) => (
             &["#", "HOST", "TIMELINE", "STARTUP", "DURATION"],
             &[Length(3), Length(24), Fill(1), Length(8), Length(8)],
@@ -287,6 +317,11 @@ fn body<'a>(data: &'a PanelData, columns: &[u16]) -> Body<'a> {
                 empty: "No user accumulators.",
             }
         }
+        PanelData::Metrics(_) | PanelData::FlameGraph(_) => Body {
+            rows: Vec::new(),
+            note: None,
+            empty: "",
+        },
         PanelData::Timeline(times) => timeline_body(times, columns),
     }
 }

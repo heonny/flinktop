@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::widgets::TableState;
 
-use crate::api::{Client, LogFile, Node, NodeContent, NodeTab, NodeText, printable};
+use pages::NodeHistory;
+
+use crate::api::{Client, LogFile, Node, NodeContent, NodeTab, NodeText, Profile, printable};
 use crate::viewer::TextViewer;
 
 /// One JobManager or TaskManager. Its content is fetched on demand rather than on every
@@ -24,6 +26,7 @@ pub struct NodeView {
     fetched_at: Option<Instant>,
     /// The notice under the text comes from the last reload and not from a search.
     reload_failed: bool,
+    history: NodeHistory,
 }
 
 pub enum NodeBody {
@@ -33,7 +36,8 @@ pub enum NodeBody {
         viewer: TextViewer,
         total_bytes: u64,
     },
-    Files(Vec<LogFile>),
+    /// With the profiler's results, or `None` when there are none to be had.
+    Files(Vec<LogFile>, Option<Vec<Profile>>),
 }
 
 pub struct FetchRequest {
@@ -64,6 +68,7 @@ impl NodeView {
             fetching: false,
             fetched_at: None,
             reload_failed: false,
+            history: NodeHistory::default(),
         };
         view.fetch(fetches);
         view
@@ -87,7 +92,10 @@ impl NodeView {
         self.fetching = false;
         self.fetched_at = Some(Instant::now());
         let previous = std::mem::replace(&mut self.body, NodeBody::Loading);
-        self.body = match (previous, fetched.content.map(as_text)) {
+        let content = fetched
+            .content
+            .map(|content| as_text(content, &mut self.history));
+        self.body = match (previous, content) {
             (NodeBody::Text { mut viewer, .. }, Ok(TextOrFiles::Text(text))) => {
                 viewer.replace_text(text.text);
                 // A reload by itself must not wipe "not found" before it is read; the notice
@@ -111,13 +119,13 @@ impl NodeView {
                     total_bytes: text.total_bytes,
                 }
             }
-            (_, Ok(TextOrFiles::Files(files))) => {
+            (_, Ok(TextOrFiles::Files(files, profiles))) => {
                 let row = files
                     .len()
                     .checked_sub(1)
                     .map(|last| self.files.selected().unwrap_or(0).min(last));
                 self.files.select(row);
-                NodeBody::Files(files)
+                NodeBody::Files(files, profiles)
             }
             // A failed reload keeps the text already on screen and says why.
             (
@@ -205,7 +213,7 @@ impl NodeView {
         }
         let mut open_file = None;
         match &mut self.body {
-            NodeBody::Files(files) => match code {
+            NodeBody::Files(files, _) => match code {
                 KeyCode::Down | KeyCode::Char('j') => self.files.select_next(),
                 KeyCode::Up | KeyCode::Char('k') => self.files.select_previous(),
                 KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => {
@@ -246,6 +254,7 @@ impl NodeView {
 
     fn show_tab(&mut self, tab: NodeTab, fetches: &Sender<FetchRequest>) {
         self.tab = tab;
+        self.history = NodeHistory::default();
         self.body = NodeBody::Loading;
         self.search_input = None;
         self.fetch(fetches);
@@ -262,16 +271,22 @@ impl NodeView {
 
 enum TextOrFiles {
     Text(NodeText),
-    Files(Vec<LogFile>),
+    Files(Vec<LogFile>, Option<Vec<Profile>>),
 }
 
-fn as_text(content: NodeContent) -> TextOrFiles {
+/// Metrics are also added to `history`.
+fn as_text(content: NodeContent, history: &mut NodeHistory) -> TextOrFiles {
     let text = match content {
         NodeContent::Text(text) => return TextOrFiles::Text(text),
-        NodeContent::Files(files) => return TextOrFiles::Files(files),
+        NodeContent::Files(files, profiles) => return TextOrFiles::Files(files, profiles),
         NodeContent::Configuration(options) => pages::configuration(&options),
-        NodeContent::Environment(environment) => pages::environment(&environment),
-        NodeContent::Metrics(metrics) => pages::metrics(&metrics),
+        NodeContent::Environment(environment, jars) => {
+            pages::environment(&environment, jars.as_deref())
+        }
+        NodeContent::Metrics(metrics) => {
+            history.record(&metrics);
+            pages::metrics(&metrics, history)
+        }
     };
     let text = printable(&text);
     TextOrFiles::Text(NodeText {

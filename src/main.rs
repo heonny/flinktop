@@ -1,5 +1,6 @@
 mod api;
 mod diagnosis;
+mod history;
 mod node;
 mod scan;
 mod ui;
@@ -12,14 +13,15 @@ use std::time::{Duration, Instant};
 
 use clap::Parser;
 use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::widgets::TableState;
 
 use api::{
-    CheckpointEntry, Client, ExceptionEntry, Focus, Job, JobCache, JobSection, Node, PanelTab,
-    PanelWatch, Snapshot, Vertex, VertexTab, Watch, WatchedJob,
+    CheckpointEntry, Client, ExceptionEntry, FlameMode, Focus, Job, JobCache, JobSection, Node,
+    PanelData, PanelTab, PanelWatch, Snapshot, Vertex, VertexTab, Watch, WatchedJob,
 };
 use diagnosis::{ClusterDiagnosis, Diagnosis};
+use history::MetricHistory;
 use node::{FetchRequest, Fetched, KeyOutcome, NodeView};
 use scan::{JobScan, ScanTarget};
 
@@ -103,6 +105,12 @@ pub struct App {
     pub panel_scroll: u16,
     /// Tab of the panel under the vertex table; kept across jobs and sections.
     pub vertex_tab: VertexTab,
+    /// Which metrics of a vertex to show; kept across vertices.
+    pub metric_filter: String,
+    /// The filter being typed after `/`, until Enter or Esc.
+    pub metric_input: Option<String>,
+    pub metric_history: MetricHistory,
+    pub flame_mode: FlameMode,
     pub checkpoint_tab: CheckpointTab,
     /// The checkpoint just closed, to select again once the history has loaded.
     closed_checkpoint: Option<u64>,
@@ -252,7 +260,10 @@ impl App {
     /// Whether the section is text to scroll, with no rows to select.
     fn is_text(&self, section: JobSection) -> bool {
         match section {
-            JobSection::Diagnosis | JobSection::Configuration | JobSection::Accumulators => true,
+            JobSection::Diagnosis
+            | JobSection::Configuration
+            | JobSection::Accumulators
+            | JobSection::Graph => true,
             JobSection::Checkpoints => self.checkpoint_tab == CheckpointTab::Configuration,
             JobSection::Vertices | JobSection::CheckpointDetail(_) | JobSection::Exceptions => {
                 false
@@ -296,15 +307,18 @@ impl App {
     fn panel_watch(&self) -> Option<PanelWatch> {
         let watched = watched_for(&self.view, self.snapshot.as_ref())?;
         let tab = match watched.watch.section {
-            JobSection::Vertices if self.vertex_tab != VertexTab::Detail => {
-                PanelTab::Vertex(self.vertex_tab)
-            }
+            JobSection::Vertices => match self.vertex_tab {
+                VertexTab::Detail => return None,
+                VertexTab::Metrics => PanelTab::Metrics(self.metric_filter.clone()),
+                VertexTab::FlameGraph => PanelTab::FlameGraph(self.flame_mode),
+                tab => PanelTab::Vertex(tab),
+            },
             JobSection::CheckpointDetail(id) => PanelTab::Checkpoint(id),
             _ => return None,
         };
         let vertex_ids = match tab {
-            PanelTab::Vertex(_) => vertex_ids(Some(watched)),
             PanelTab::Checkpoint(_) => operator_ids(Some(watched)),
+            _ => vertex_ids(Some(watched)),
         };
         let vertex_id = vertex_ids.into_iter().nth(self.detail_table.selected()?)?;
         Some(PanelWatch { vertex_id, tab })
@@ -373,6 +387,7 @@ impl App {
                         },
                     );
                 }
+                self.record_metrics(&snapshot);
                 self.snapshot = Some(snapshot);
                 self.last_error = None;
                 self.last_update = Some(Instant::now());
@@ -385,6 +400,49 @@ impl App {
                 self.interrupt_scans();
                 self.cluster_diagnosis.interrupt(Instant::now());
             }
+        }
+    }
+
+    fn record_metrics(&mut self, snapshot: &Snapshot) {
+        let is_shown = self.vertex_tab == VertexTab::Metrics
+            && matches!(&self.view, View::JobDetail(w) if w.section == JobSection::Vertices);
+        if !is_shown {
+            self.metric_history.clear();
+            return;
+        }
+        if let Some(watched) = watched_for(&self.view, Some(snapshot))
+            && let Ok(job) = &watched.loaded
+            && let Some(panel) = &job.panel
+            && let Ok(PanelData::Metrics(metrics)) = &panel.data
+        {
+            let vertex_id = &panel.watch.vertex_id;
+            self.metric_history
+                .record(&watched.watch.jid, vertex_id, metrics);
+        }
+    }
+
+    /// While a filter is typed, every key belongs to it.
+    fn type_filter(
+        &mut self,
+        KeyEvent {
+            code, modifiers, ..
+        }: KeyEvent,
+    ) {
+        let Some(input) = &mut self.metric_input else {
+            return;
+        };
+        match code {
+            KeyCode::Esc => self.metric_input = None,
+            KeyCode::Enter => {
+                self.metric_filter = input.trim().to_owned();
+                self.metric_input = None;
+                self.panel_scroll = 0;
+            }
+            KeyCode::Backspace => {
+                input.pop();
+            }
+            KeyCode::Char(ch) if !modifiers.contains(KeyModifiers::CONTROL) => input.push(ch),
+            _ => {}
         }
     }
 
@@ -413,9 +471,10 @@ impl App {
             JobSection::Checkpoints => (checkpoint_ids(old), checkpoint_ids(Some(new))),
             JobSection::CheckpointDetail(_) => (operator_ids(old), operator_ids(Some(new))),
             JobSection::Exceptions => (exception_ids(old), exception_ids(Some(new))),
-            JobSection::Diagnosis | JobSection::Configuration | JobSection::Accumulators => {
-                return selected;
-            }
+            JobSection::Diagnosis
+            | JobSection::Configuration
+            | JobSection::Accumulators
+            | JobSection::Graph => return selected,
         };
         // A failed refresh carries no rows; keep the selection for when data returns.
         if new_rows.is_empty() {
@@ -428,6 +487,18 @@ impl App {
         }
         follow_selection(selected, &old_rows, &new_rows, |a, b| a == b)
     }
+}
+
+/// The Job section's pages in the order `]` walks them.
+fn step_job_page(page: JobSection, forward: bool) -> JobSection {
+    const PAGES: [JobSection; 3] = [
+        JobSection::Configuration,
+        JobSection::Accumulators,
+        JobSection::Graph,
+    ];
+    let index = PAGES.iter().position(|p| *p == page).unwrap_or(0);
+    let step = if forward { 1 } else { PAGES.len() - 1 };
+    PAGES[(index + step) % PAGES.len()]
 }
 
 fn cluster_ids(snapshot: &Snapshot) -> Vec<Option<String>> {
@@ -530,6 +601,10 @@ fn main() -> anyhow::Result<()> {
         detail_table: TableState::default(),
         panel_scroll: 0,
         vertex_tab: VertexTab::Detail,
+        metric_filter: String::new(),
+        metric_input: None,
+        metric_history: MetricHistory::default(),
+        flame_mode: FlameMode::Mixed,
         checkpoint_tab: CheckpointTab::History,
         closed_checkpoint: None,
         diagnosis: None,
@@ -648,11 +723,16 @@ fn run(
         if key.kind != KeyEventKind::Press {
             continue;
         }
-        let typing = matches!(&app.view, View::Node(view) if view.search_input.is_some());
+        let typing = app.metric_input.is_some()
+            || matches!(&app.view, View::Node(view) if view.search_input.is_some());
         if (key.code == KeyCode::Char('q') && !typing)
             || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL))
         {
             return Ok(());
+        }
+        if app.metric_input.is_some() {
+            app.type_filter(key);
+            continue;
         }
         if let View::Node(view) = &mut app.view {
             match view.handle_key(key, fetches) {
@@ -741,14 +821,14 @@ fn run(
             (
                 View::JobDetail(Watch {
                     jid,
-                    section: section @ (JobSection::Configuration | JobSection::Accumulators),
+                    section:
+                        section @ (JobSection::Configuration
+                        | JobSection::Accumulators
+                        | JobSection::Graph),
                 }),
-                KeyCode::Char('[' | ']'),
+                KeyCode::Char(bracket @ ('[' | ']')),
             ) => {
-                let section = match section {
-                    JobSection::Configuration => JobSection::Accumulators,
-                    _ => JobSection::Configuration,
-                };
+                let section = step_job_page(*section, bracket == ']');
                 let jid = jid.clone();
                 app.open(Watch { jid, section });
             }
@@ -786,13 +866,34 @@ fn run(
                 app.vertex_tab = app.vertex_tab.step(bracket == ']');
                 app.panel_scroll = 0;
             }
+            (
+                View::JobDetail(Watch {
+                    section: JobSection::Vertices,
+                    ..
+                }),
+                KeyCode::Char('/'),
+            ) if app.vertex_tab == VertexTab::Metrics => {
+                app.metric_input = Some(app.metric_filter.clone());
+            }
+            (
+                View::JobDetail(Watch {
+                    section: JobSection::Vertices,
+                    ..
+                }),
+                KeyCode::Char('m'),
+            ) if app.vertex_tab == VertexTab::FlameGraph => {
+                app.flame_mode = app.flame_mode.next();
+                app.panel_scroll = 0;
+            }
             (View::JobDetail(watch), KeyCode::Tab | KeyCode::Char('1'..='5')) => {
                 let section = match (key.code, watch.section) {
                     (KeyCode::Char('1'), _) => JobSection::Vertices,
                     (KeyCode::Char('2'), _) => JobSection::Checkpoints,
                     (KeyCode::Char('3'), _) => JobSection::Exceptions,
                     (KeyCode::Char('4'), _) => JobSection::Diagnosis,
-                    (KeyCode::Char('5'), JobSection::Accumulators) => JobSection::Accumulators,
+                    (KeyCode::Char('5'), JobSection::Accumulators | JobSection::Graph) => {
+                        watch.section
+                    }
                     (KeyCode::Char('5'), _) => JobSection::Configuration,
                     (_, JobSection::Vertices) => JobSection::Checkpoints,
                     (_, JobSection::Checkpoints | JobSection::CheckpointDetail(_)) => {
@@ -800,9 +901,10 @@ fn run(
                     }
                     (_, JobSection::Exceptions) => JobSection::Diagnosis,
                     (_, JobSection::Diagnosis) => JobSection::Configuration,
-                    (_, JobSection::Configuration | JobSection::Accumulators) => {
-                        JobSection::Vertices
-                    }
+                    (
+                        _,
+                        JobSection::Configuration | JobSection::Accumulators | JobSection::Graph,
+                    ) => JobSection::Vertices,
                 };
                 if section != watch.section {
                     let jid = watch.jid.clone();
@@ -832,6 +934,10 @@ mod tests {
             detail_table: TableState::default(),
             panel_scroll: 0,
             vertex_tab: VertexTab::Detail,
+            metric_filter: String::new(),
+            metric_input: None,
+            metric_history: MetricHistory::default(),
+            flame_mode: FlameMode::Mixed,
             checkpoint_tab: CheckpointTab::History,
             closed_checkpoint: None,
             diagnosis: None,
@@ -1086,6 +1192,73 @@ mod tests {
                 tab: PanelTab::Checkpoint(8),
             })
         );
+    }
+
+    #[test]
+    fn job_pages_go_round_in_both_directions() {
+        use JobSection::{Accumulators, Configuration, Graph};
+        for (page, next) in [
+            (Configuration, Accumulators),
+            (Accumulators, Graph),
+            (Graph, Configuration),
+        ] {
+            assert_eq!(step_job_page(page, true), next);
+            assert_eq!(step_job_page(next, false), page);
+        }
+    }
+
+    #[test]
+    fn metric_history_starts_over_after_another_tab_was_open() {
+        let mut app = app();
+        app.open(watch("a"));
+        app.vertex_tab = VertexTab::Metrics;
+        let sample = || {
+            let mut opened = snapshot(None, Some((watch("a"), "RUNNING")));
+            let job = opened.watched.as_mut().unwrap().loaded.as_mut().unwrap();
+            let metric = api::VertexMetric {
+                name: "busy".into(),
+                max: Some(1.0),
+                sum: None,
+            };
+            job.panel = Some(api::LoadedPanel {
+                watch: PanelWatch {
+                    vertex_id: "v".into(),
+                    tab: PanelTab::Metrics(String::new()),
+                },
+                data: Ok(PanelData::Metrics(api::VertexMetrics {
+                    metrics: vec![metric],
+                    ..Default::default()
+                })),
+            });
+            opened
+        };
+        app.apply(Ok(sample()));
+        app.apply(Ok(sample()));
+        assert_eq!(app.metric_history.of("busy").len(), 2);
+
+        app.vertex_tab = VertexTab::SubTasks;
+        app.apply(Ok(snapshot(None, Some((watch("a"), "RUNNING")))));
+        app.vertex_tab = VertexTab::Metrics;
+        app.apply(Ok(sample()));
+        assert_eq!(app.metric_history.of("busy").len(), 1);
+    }
+
+    #[test]
+    fn a_metric_filter_applies_on_enter_only() {
+        let mut app = app();
+        let mut press = |code: KeyCode| {
+            app.type_filter(code.into());
+            (app.metric_filter.clone(), app.metric_input.clone())
+        };
+        assert_eq!(press(KeyCode::Char('x')), (String::new(), None));
+
+        app.metric_input = Some("in".into());
+        app.type_filter(KeyCode::Char('q').into());
+        app.type_filter(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        app.type_filter(KeyCode::Backspace.into());
+        assert_eq!(app.metric_input.as_deref(), Some("in"));
+        app.type_filter(KeyCode::Enter.into());
+        assert_eq!((app.metric_filter.as_str(), app.metric_input), ("in", None));
     }
 
     #[test]

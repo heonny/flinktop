@@ -41,14 +41,10 @@ pub fn render(
     };
     let block = Block::bordered().title(format!(" #{number} {} ", vertex.name));
     let wanted = PanelTab::Checkpoint(checkpoint.id);
-    drilldown::render_loaded(
-        frame,
-        panel_area,
-        block,
-        (&vertex.id, wanted),
-        panel,
-        scroll,
-    );
+    let wanted = (vertex.id.as_str(), &wanted);
+    if let Some(data) = drilldown::loaded_data(frame, panel_area, &block, wanted, panel) {
+        drilldown::render(frame, panel_area, block, data, scroll);
+    }
 }
 
 /// Three lines cut to the width, so that none pushes another out of the box. The history's

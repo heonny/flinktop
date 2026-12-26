@@ -4,6 +4,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Deserializer};
 
 use super::{CheckpointSubtasks, Client, Metric, OpenCheckpoint, VertexTotals};
+use super::{FlameGraph, FlameMode, VertexMetrics};
 
 /// Tabs of the panel under the vertex table, in the order `[` and `]` walk them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,10 +16,12 @@ pub enum VertexTab {
     Watermarks,
     Accumulators,
     Timeline,
+    Metrics,
+    FlameGraph,
 }
 
 impl VertexTab {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::Detail,
         Self::SubTasks,
         Self::TaskManagers,
@@ -26,6 +29,8 @@ impl VertexTab {
         Self::Watermarks,
         Self::Accumulators,
         Self::Timeline,
+        Self::Metrics,
+        Self::FlameGraph,
     ];
 
     pub fn title(self) -> &'static str {
@@ -37,6 +42,8 @@ impl VertexTab {
             Self::Watermarks => "Watermarks",
             Self::Accumulators => "Accumulators",
             Self::Timeline => "Timeline",
+            Self::Metrics => "Metrics",
+            Self::FlameGraph => "FlameGraph",
         }
     }
 
@@ -49,9 +56,12 @@ impl VertexTab {
 }
 
 /// What a panel shows about a vertex.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PanelTab {
     Vertex(VertexTab),
+    /// Metrics whose name contains this text, or the usual ones if it is empty.
+    Metrics(String),
+    FlameGraph(FlameMode),
     /// The vertex's subtasks in the checkpoint with this id.
     Checkpoint(u64),
 }
@@ -76,6 +86,8 @@ pub enum PanelData {
     Accumulators(Accumulators),
     Timeline(SubtaskTimes),
     Checkpoint(Arc<CheckpointSubtasks>),
+    Metrics(VertexMetrics),
+    FlameGraph(FlameGraph),
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -245,15 +257,25 @@ impl Client {
         open_checkpoint: &mut OpenCheckpoint,
     ) -> Option<anyhow::Result<PanelData>> {
         let vertex = format!("/jobs/{jid}/vertices/{}", watch.vertex_id);
-        let tab = match watch.tab {
+        let tab = match &watch.tab {
             PanelTab::Vertex(tab) => tab,
+            PanelTab::Metrics(filter) => {
+                let metrics = self.vertex_metrics(&vertex, filter);
+                return Some(metrics.map(PanelData::Metrics));
+            }
+            PanelTab::FlameGraph(mode) => {
+                let graph = self.flame_graph(&vertex, *mode);
+                return Some(graph.map(PanelData::FlameGraph));
+            }
             PanelTab::Checkpoint(id) => {
-                let subtasks = self.checkpoint_subtasks(jid, id, &watch.vertex_id, open_checkpoint);
+                let subtasks =
+                    self.checkpoint_subtasks(jid, *id, &watch.vertex_id, open_checkpoint);
                 return Some(subtasks.map(PanelData::Checkpoint));
             }
         };
         Some(match tab {
-            VertexTab::Detail => return None,
+            // The last two carry a filter or mode, so they are `PanelTab`s of their own.
+            VertexTab::Detail | VertexTab::Metrics | VertexTab::FlameGraph => return None,
             VertexTab::SubTasks => self
                 .get::<VertexSubtasks>(&vertex)
                 .map(|v| PanelData::SubTasks(v.subtasks)),
@@ -292,8 +314,8 @@ mod tests {
     #[test]
     fn steps_through_tabs_and_wraps() {
         assert_eq!(VertexTab::Detail.step(true), VertexTab::SubTasks);
-        assert_eq!(VertexTab::Detail.step(false), VertexTab::Timeline);
-        assert_eq!(VertexTab::Timeline.step(true), VertexTab::Detail);
+        assert_eq!(VertexTab::Detail.step(false), VertexTab::FlameGraph);
+        assert_eq!(VertexTab::FlameGraph.step(true), VertexTab::Detail);
     }
 
     #[test]

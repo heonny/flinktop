@@ -1,12 +1,18 @@
 mod checkpoint;
+mod flamegraph;
 mod job;
+mod metrics;
 mod nodes;
 mod vertex;
 
 pub use checkpoint::{CheckpointOperator, CheckpointSubtask, CheckpointSubtasks, OpenCheckpoint};
-pub use job::{ExecutionConfig, JobPage};
+pub use flamegraph::{FlameGraph, FlameMode, Frame};
+pub use job::{ExecutionConfig, JobPage, ResourceRequirements};
+pub use metrics::{VertexMetric, VertexMetrics};
+use nodes::encode_segment;
 pub use nodes::{
-    Environment, LogFile, Node, NodeContent, NodeMetrics, NodeTab, NodeText, printable,
+    Environment, Jar, LogFile, Node, NodeContent, NodeMetrics, NodeTab, NodeText, Profile,
+    printable,
 };
 pub use vertex::{
     Accumulator, LoadedPanel, PanelData, PanelTab, PanelWatch, SubtaskTimes, SubtaskWatermark,
@@ -67,6 +73,8 @@ pub struct JobDetail {
     pub jid: String,
     pub name: String,
     pub state: String,
+    #[serde(rename = "job-type")]
+    pub job_type: String,
     pub duration: i64,
     /// The JobManager's clock when it answered.
     pub now: i64,
@@ -505,9 +513,11 @@ pub enum JobSection {
     CheckpointDetail(u64),
     Exceptions,
     Diagnosis,
-    /// With Accumulators, the two pages of the Job section.
+    /// With Accumulators and Graph, the pages of the Job section.
     Configuration,
     Accumulators,
+    /// The third page, drawn from the job detail alone.
+    Graph,
 }
 
 /// What the poller loads beyond the cluster and job overviews: the data of the open view.
@@ -545,6 +555,17 @@ pub struct ClusterConfig {
     /// Without load. Their memory layout is what Flink made of the options. Empty when
     /// they could not be read.
     pub taskmanagers: Vec<TaskManager>,
+}
+
+impl ClusterConfig {
+    fn uses_adaptive_scheduler(&self) -> bool {
+        let is = |option: &str, value: &str| {
+            let options = self.options.as_ref();
+            let set = options.and_then(|options| options.get(option));
+            set.is_some_and(|set| set.eq_ignore_ascii_case(value))
+        };
+        is("jobmanager.scheduler", "adaptive") || is("scheduler-mode", "reactive")
+    }
 }
 
 #[cfg(test)]
@@ -796,8 +817,16 @@ impl Client {
                     data,
                 })
             });
+            // Flink logs an error for every such request to another scheduler.
+            let has_requirements = is_open(JobSection::Configuration)
+                && !is_terminal_state(&detail.state)
+                && detail.job_type == "STREAMING"
+                && cache
+                    .config
+                    .get_or_fetch("", false, || Ok(self.cluster_config()))
+                    .is_ok_and(|config| config.uses_adaptive_scheduler());
             let page = self
-                .job_page(jid, watch.section)
+                .job_page(jid, watch.section, has_requirements)
                 .map(|page| page.map_err(to_message));
             LoadedJob {
                 detail,
@@ -1045,6 +1074,16 @@ pub(crate) mod tests {
         let config = without_taskmanagers.cluster_config();
         assert_eq!(config.options.unwrap().len(), 1);
         assert!(config.taskmanagers.is_empty());
+    }
+
+    #[test]
+    fn recognizes_the_adaptive_scheduler_but_not_the_batch_one() {
+        let uses = |option, value| ClusterConfig::new([(option, value)]).uses_adaptive_scheduler();
+
+        assert!(uses("jobmanager.scheduler", "Adaptive"));
+        assert!(uses("scheduler-mode", "REACTIVE"));
+        assert!(!uses("jobmanager.scheduler", "AdaptiveBatch"));
+        assert!(!ClusterConfig::default().uses_adaptive_scheduler());
     }
 
     #[test]

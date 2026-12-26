@@ -6,23 +6,50 @@ use ratatui::text::Line;
 
 use super::fields::{self, Group};
 use super::panel_tabs;
-use crate::api::{Accumulator, ExecutionConfig, JobPage};
+use crate::api::{
+    Accumulator, ExecutionConfig, JobDetail, JobPage, JobSection, ResourceRequirements,
+};
 
-pub fn render(frame: &mut Frame, area: Rect, page: &JobPage, scroll: &mut u16) {
+pub fn render(
+    frame: &mut Frame,
+    area: Rect,
+    (page, detail): (&JobPage, &JobDetail),
+    section: JobSection,
+    scroll: &mut u16,
+) {
     let groups = match page {
-        JobPage::Configuration(config) => configuration(config),
+        JobPage::Configuration(config, requirements) => {
+            let mut groups = configuration(config);
+            groups.extend(requirements.as_ref().map(|r| requirement_group(r, detail)));
+            groups
+        }
         JobPage::Accumulators(accumulators) => vec![accumulator_group(accumulators)],
     };
-    fields::render(frame, area, tab_bar(page), groups, scroll);
+    fields::render(frame, area, tab_bar(section), groups, scroll);
 }
 
-fn tab_bar(page: &JobPage) -> Line<'static> {
-    let is_configuration = matches!(page, JobPage::Configuration(_));
+pub fn tab_bar(selected: JobSection) -> Line<'static> {
     let tabs = [
-        ("Configuration", is_configuration),
-        ("Accumulators", !is_configuration),
+        ("Configuration", JobSection::Configuration),
+        ("Accumulators", JobSection::Accumulators),
+        ("Graph", JobSection::Graph),
     ];
+    let tabs = tabs.map(|(title, section)| (title, section == selected));
     panel_tabs(" ".to_owned(), &tabs)
+}
+
+fn requirement_group(requirements: &ResourceRequirements, detail: &JobDetail) -> Group {
+    let fields = (1..).zip(&detail.vertices).filter_map(|(number, vertex)| {
+        let bounds = &requirements.get(&vertex.id)?.parallelism;
+        let name = format!("#{number} {}", vertex.name);
+        let range = format!("{} to {}", bounds.lower_bound, bounds.upper_bound);
+        Some((name, range))
+    });
+    Group {
+        heading: Some("Parallelism the adaptive scheduler may choose"),
+        fields: fields.collect(),
+        empty: "Not reported.",
+    }
 }
 
 fn configuration(config: &ExecutionConfig) -> Vec<Group> {

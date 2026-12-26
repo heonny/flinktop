@@ -3,6 +3,7 @@ use std::io::Read;
 
 use anyhow::{Context, bail};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
 use super::{Client, ConfigEntry, Metric, set_options};
 
@@ -82,10 +83,44 @@ impl NodeTab {
 
 pub enum NodeContent {
     Text(NodeText),
-    Files(Vec<LogFile>),
+    /// With the profiler's results, or `None` when profiling is off or did not answer.
+    Files(Vec<LogFile>, Option<Vec<Profile>>),
     Configuration(BTreeMap<String, String>),
-    Environment(Environment),
+    /// With the uploaded jars, or `None` when the cluster takes none or did not answer.
+    Environment(Environment, Option<Vec<Jar>>),
     Metrics(NodeMetrics),
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Jar {
+    pub name: String,
+    pub uploaded: i64,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Jars {
+    files: Vec<Jar>,
+}
+
+/// One run of the async profiler; its result is an HTML file.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Profile {
+    pub status: String,
+    pub mode: String,
+    pub trigger_time: i64,
+    /// In seconds.
+    pub duration: i64,
+    pub message: Option<String>,
+    pub output_file: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Profiles {
+    profiling_list: Vec<Profile>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -184,21 +219,30 @@ impl Client {
             NodeTab::Log => self.text(&format!("{base}/log")),
             NodeTab::Stdout => self.text(&format!("{base}/stdout")),
             NodeTab::LogFile(name) => self.text(&format!("{base}/logs/{}", encode_segment(name))),
-            NodeTab::LogList => self
-                .get::<LogFiles>(&format!("{base}/logs"))
-                .map(|files| NodeContent::Files(files.logs)),
+            NodeTab::LogList => self.get::<LogFiles>(&format!("{base}/logs")).map(|files| {
+                let profiles = self.optional::<Profiles>(&format!("{base}/profiler"));
+                let profiles = profiles.map(|profiles| profiles.profiling_list);
+                NodeContent::Files(files.logs, profiles)
+            }),
             NodeTab::ThreadDump => self.thread_dump(&format!("{base}/thread-dump")),
             NodeTab::Configuration => self
                 .get::<Vec<ConfigEntry>>(&format!("{base}/config"))
                 .map(|entries| NodeContent::Configuration(set_options(entries))),
-            NodeTab::Environment => self
-                .get(&format!("{base}/environment"))
-                .map(NodeContent::Environment),
+            NodeTab::Environment => self.get(&format!("{base}/environment")).map(|environment| {
+                let jars = self.optional::<Jars>("/jars").map(|jars| jars.files);
+                NodeContent::Environment(environment, jars)
+            }),
             NodeTab::Metrics => self
                 .node_metrics(&format!("{base}/metrics"))
                 .map(NodeContent::Metrics),
         };
         result.map_err(|error| error_message(node, tab, &error))
+    }
+
+    /// For what is shown beside something more important, which it must not hide by
+    /// failing. Flink answers 404 for a feature that is turned off.
+    fn optional<T: DeserializeOwned>(&self, path: &str) -> Option<T> {
+        self.get(path).ok()
     }
 
     /// Asks for the names first, since the garbage collectors are part of them. Flink
@@ -326,7 +370,7 @@ fn read_tail(mut reader: impl Read, keep: usize) -> std::io::Result<(Vec<u8>, u6
 
 /// Log file names come from the server's own list; this keeps one that holds a space or
 /// a slash from changing the request path.
-fn encode_segment(name: &str) -> String {
+pub(super) fn encode_segment(name: &str) -> String {
     name.bytes()
         .map(|byte| match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
@@ -387,7 +431,7 @@ mod tests {
             panic!("expected the configuration");
         };
         assert_eq!(options.into_keys().collect::<Vec<_>>(), ["a", "b"]);
-        let Ok(NodeContent::Environment(environment)) = load(NodeTab::Environment) else {
+        let Ok(NodeContent::Environment(environment, None)) = load(NodeTab::Environment) else {
             panic!("expected the environment");
         };
         assert_eq!(environment.jvm.options, ["-Xmx1g"]);

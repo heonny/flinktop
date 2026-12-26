@@ -5,8 +5,34 @@ use std::collections::BTreeMap;
 
 use unicode_width::UnicodeWidthStr;
 
-use crate::api::{Environment, NodeMetrics};
-use crate::ui::{format_bytes, format_count, format_millis};
+use crate::api::{Environment, Jar, NodeMetrics};
+use crate::history::Series;
+use crate::ui::{format_ago, format_bytes, format_count, format_millis, sparkline};
+
+/// What the Metrics tab draws over time, since it was opened.
+#[derive(Default)]
+pub struct NodeHistory(BTreeMap<&'static str, Series>);
+
+impl NodeHistory {
+    pub fn record(&mut self, metrics: &NodeMetrics) {
+        let load = metrics.number("Status.JVM.CPU.Load");
+        let used = |area: &str| metrics.number(&format!("Status.JVM.Memory.{area}"));
+        for (label, value) in [
+            ("Heap", used("Heap.Used")),
+            ("Metaspace", used("Metaspace.Used")),
+            ("Direct", used("Direct.MemoryUsed")),
+            (
+                "GC load",
+                metrics.number("Status.JVM.GarbageCollector.All.TimeMsPerSecond"),
+            ),
+            ("CPU load", load),
+        ] {
+            if let Some(value) = value {
+                self.0.entry(label).or_default().push(value);
+            }
+        }
+    }
+}
 
 /// Names longer than this do not push the values of all others further right.
 const LONGEST_ALIGNED_NAME: usize = 48;
@@ -21,7 +47,7 @@ pub fn configuration(options: &BTreeMap<String, String>) -> String {
     lines.join("\n")
 }
 
-pub fn environment(environment: &Environment) -> String {
+pub fn environment(environment: &Environment, jars: Option<&[Jar]>) -> String {
     let jvm = &environment.jvm;
     let section = |title: &str, lines: &[String]| {
         let lines: Vec<String> = lines.iter().map(|line| format!("  {line}")).collect();
@@ -31,11 +57,21 @@ pub fn environment(environment: &Environment) -> String {
         format!("JVM\n  {}\n  {}", jvm.version, jvm.arch),
         section("JVM options", &jvm.options),
         section("Classpath", &environment.classpath),
+        match jars {
+            None => {
+                "Uploaded jars\n  Not available: the cluster takes no uploads, or did not answer."
+                    .to_owned()
+            }
+            Some(jars) => {
+                let line = |jar: &Jar| format!("{}  {}", jar.name, format_ago(jar.uploaded));
+                section("Uploaded jars", &jars.iter().map(line).collect::<Vec<_>>())
+            }
+        },
     ]
     .join("\n\n")
 }
 
-pub fn metrics(metrics: &NodeMetrics) -> String {
+pub fn metrics(metrics: &NodeMetrics, history: &NodeHistory) -> String {
     let bytes = |name: &str| or_dash(metrics.integer(name).map(format_bytes));
     let count = |name: &str| or_dash(metrics.integer(name).map(format_count));
     let mut blocks = Vec::new();
@@ -135,6 +171,13 @@ pub fn metrics(metrics: &NodeMetrics) -> String {
     );
     blocks.push(lines);
 
+    let mut past = vec!["Since this tab was opened, from zero to the highest".to_owned()];
+    past.extend(history.0.iter().map(|(label, series)| {
+        let label = padded(&format!("  {label}"), HISTORY_START);
+        label + &sparkline(series.values(), ROW - HISTORY_START)
+    }));
+    blocks.push(past);
+
     let blocks: Vec<String> = blocks.iter().map(|lines| lines.join("\n")).collect();
     blocks.join("\n\n")
 }
@@ -143,7 +186,10 @@ fn or_dash(value: Option<String>) -> String {
     value.unwrap_or_else(|| "-".to_owned())
 }
 
-/// 66 columns, so that a row fits an 80 column terminal without wrapping.
+const ROW: usize = 66;
+const HISTORY_START: usize = 14;
+
+/// `ROW` columns, which fit an 80 column terminal without wrapping.
 fn row([label, a, b, c]: [&str; 4]) -> String {
     format!("{label:<28}{a:>14}{b:>12}{c:>12}")
         .trim_end()
@@ -187,7 +233,11 @@ mod tests {
             ("Status.JVM.GarbageCollector.G1_Old_Generation.Time", "18"),
         ]);
 
-        let text = metrics(&jobmanager);
+        let mut history = NodeHistory::default();
+        for _ in 0..100 {
+            history.record(&jobmanager);
+        }
+        let text = metrics(&jobmanager, &history);
         let words = |label: &str| -> Vec<&str> {
             let line = text.lines().find(|line| line.trim().starts_with(label));
             line.unwrap_or_else(|| panic!("no {label} in {text}"))
@@ -208,6 +258,7 @@ mod tests {
             "{limit}"
         );
         assert!(!text.contains("Managed") && !text.contains("Network"));
-        assert!(text.lines().all(|line| line.len() <= 66));
+        assert!(text.lines().all(|line| line.width() <= ROW));
+        assert!(text.ends_with(&"█".repeat(ROW - HISTORY_START)), "{text}");
     }
 }

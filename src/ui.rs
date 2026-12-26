@@ -6,7 +6,10 @@ mod diagnosis;
 mod drilldown;
 mod exceptions;
 mod fields;
+mod flamegraph;
+mod graph;
 mod job;
+mod metrics;
 mod node;
 mod vertex;
 
@@ -19,8 +22,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Row, Table, TableState, Tabs, Wrap};
 
 use crate::api::{
-    ClusterConfig, ClusterOverview, Job, JobDetail, JobSection, LoadedPanel, Snapshot, VertexTab,
-    Watch, WatchedJob,
+    ClusterConfig, ClusterOverview, Job, JobDetail, JobSection, LoadedPanel, Snapshot, Vertex,
+    VertexTab, Watch, WatchedJob,
 };
 use crate::diagnosis::{BACKPRESSURE_HIGH, BACKPRESSURE_LOW, BUSY_HIGH, Diagnosis};
 use crate::node::NodeBody;
@@ -93,7 +96,18 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 body,
                 watched,
                 (app.diagnosis.as_ref(), loaded_config(snapshot), app.lang),
-                (app.vertex_tab, app.checkpoint_tab),
+                (
+                    vertex::PanelView {
+                        tab: app.vertex_tab,
+                        filter: metrics::Filter {
+                            applied: &app.metric_filter,
+                            typing: app.metric_input.as_deref(),
+                        },
+                        history: &app.metric_history,
+                        flame_mode: app.flame_mode,
+                    },
+                    app.checkpoint_tab,
+                ),
                 &mut app.detail_table,
                 &mut app.panel_scroll,
             ),
@@ -132,7 +146,7 @@ fn render_job_detail(
     area: Rect,
     watched: &WatchedJob,
     (diagnosis, config, lang): (Option<&Diagnosis>, Option<&ClusterConfig>, Lang),
-    (vertex_tab, checkpoint_tab): (VertexTab, CheckpointTab),
+    (vertex_view, checkpoint_tab): (vertex::PanelView, CheckpointTab),
     selection: &mut TableState,
     panel_scroll: &mut u16,
 ) {
@@ -174,7 +188,7 @@ fn render_job_detail(
         JobSection::Checkpoints | JobSection::CheckpointDetail(_) => 1,
         JobSection::Exceptions => 2,
         JobSection::Diagnosis => 3,
-        JobSection::Configuration | JobSection::Accumulators => 4,
+        JobSection::Configuration | JobSection::Accumulators | JobSection::Graph => 4,
     };
     frame.render_widget(
         Tabs::new([
@@ -191,7 +205,7 @@ fn render_job_detail(
 
     match section {
         JobSection::Vertices => {
-            let panel = (vertex_tab, loaded.panel.as_ref());
+            let panel = (vertex_view, loaded.panel.as_ref());
             let job = (detail, diagnosis);
             render_vertices(frame, content, job, panel, selection, panel_scroll);
         }
@@ -235,8 +249,12 @@ fn render_job_detail(
             ),
             None => frame.render_widget(message("Loading..."), content),
         },
+        JobSection::Graph => {
+            let title = job::tab_bar(section);
+            graph::render(frame, content, title, detail, diagnosis, panel_scroll);
+        }
         JobSection::Configuration | JobSection::Accumulators => match &loaded.page {
-            Some(Ok(page)) => job::render(frame, content, page, panel_scroll),
+            Some(Ok(page)) => job::render(frame, content, (page, detail), section, panel_scroll),
             Some(Err(error)) => {
                 let text = format!("Could not load this page: {error}");
                 frame.render_widget(message(text.red()), content);
@@ -264,7 +282,7 @@ fn render_vertices(
     frame: &mut Frame,
     area: Rect,
     (detail, diagnosis): (&JobDetail, Option<&Diagnosis>),
-    (tab, panel): (VertexTab, Option<&LoadedPanel>),
+    (view, panel): (vertex::PanelView, Option<&LoadedPanel>),
     selection: &mut TableState,
     panel_scroll: &mut u16,
 ) {
@@ -281,7 +299,7 @@ fn render_vertices(
         panel_area,
         detail,
         selected,
-        tab,
+        view,
         panel,
         panel_scroll,
     );
@@ -327,14 +345,6 @@ fn vertices_table<'a>(
     ];
     let columns = column_widths(area, &widths);
     let rows = detail.vertices.iter().enumerate().map(|(i, vertex)| {
-        let inputs: Vec<String> = detail
-            .inputs_of(&vertex.id)
-            .iter()
-            .map(|input| {
-                let strategy = abbreviate_ship_strategy(&input.ship_strategy);
-                format!("{} {strategy}", vertex_label(detail, &input.id))
-            })
-            .collect();
         let load = vertex.load.as_ref();
         let number = i + 1;
         let cause = diagnosis.and_then(|d| d.bottleneck_at(number));
@@ -354,11 +364,7 @@ fn vertices_table<'a>(
             },
             Span::styled(vertex.status.as_str(), state_style(&vertex.status)),
             Span::raw(vertex.name.as_str()),
-            Span::raw(if inputs.is_empty() {
-                "-".to_owned()
-            } else {
-                inputs.join(", ")
-            }),
+            Span::raw(inputs_cell(detail, vertex)),
             Span::raw(vertex.parallelism.to_string()),
             ratio_span(load.and_then(|l| l.busy_ratio), busy_style),
             ratio_span(load.and_then(|l| l.backpressured_ratio), backpressure_style),
@@ -374,6 +380,39 @@ fn vertices_table<'a>(
         .header(Row::new(header).bold())
         .block(Block::bordered().title(format!(" Vertices ({}) ", detail.vertices.len())))
         .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED))
+}
+
+/// The inputs of a vertex by number, each with how its records are distributed.
+fn inputs_cell(detail: &JobDetail, vertex: &Vertex) -> String {
+    let inputs: Vec<String> = detail
+        .inputs_of(&vertex.id)
+        .iter()
+        .map(|input| {
+            let strategy = abbreviate_ship_strategy(&input.ship_strategy);
+            format!("{} {strategy}", vertex_label(detail, &input.id))
+        })
+        .collect();
+    if inputs.is_empty() {
+        "-".to_owned()
+    } else {
+        inputs.join(", ")
+    }
+}
+
+/// The latest values that fit in `width`, one character each. Zero is the baseline, so a
+/// small wobble of a large value does not look like a swing.
+pub fn sparkline(values: &[f64], width: usize) -> String {
+    const LEVELS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    let shown = &values[values.len().saturating_sub(width)..];
+    let highest = shown.iter().copied().fold(0.0, f64::max);
+    let level = |value: &f64| {
+        if highest <= 0.0 {
+            return LEVELS[0];
+        }
+        let step = (value.max(0.0) / highest * (LEVELS.len() - 1) as f64).round();
+        LEVELS[(step as usize).min(LEVELS.len() - 1)]
+    };
+    shown.iter().map(level).collect()
 }
 
 /// Clamps `scroll` so repeated PageDown presses cannot run past the end, and returns
@@ -550,7 +589,7 @@ fn status_line(app: &App) -> Line<'_> {
         View::Jobs => " q quit  j/k move  enter open  tab cluster  r refresh ",
         View::Cluster => " esc back  tab jobs  j/k move  enter logs  pgup/pgdn panel  q quit  r refresh ",
         View::Node(view) => match view.body {
-            NodeBody::Files(_) => " esc back  tab/number tab  j/k move  enter open  r reload  q quit ",
+            NodeBody::Files(..) => " esc back  tab/number tab  j/k move  enter open  r reload  q quit ",
             NodeBody::Text { .. } if view.tab.can_follow() => {
                 " esc back  tab/number tab  j/k pgup/pgdn g/G scroll  / search  n/N next  f follow  r reload  q quit "
             }
@@ -573,13 +612,26 @@ fn status_line(app: &App) -> Line<'_> {
         View::JobDetail(Watch {
             section: JobSection::Vertices,
             ..
-        }) => " esc back  tab section  j/k move  [ ] panel tab  pgup/pgdn panel  q quit  r refresh ",
+        }) => match (app.vertex_tab, &app.metric_input) {
+            (VertexTab::Metrics, Some(_)) => {
+                " type part of a name  enter apply, empty for the usual ones  esc cancel "
+            }
+            (VertexTab::Metrics, None) => {
+                " esc back  j/k move  [ ] panel tab  / filter  pgup/pgdn panel  q quit  r refresh "
+            }
+            (VertexTab::FlameGraph, _) => {
+                " esc back  j/k move  [ ] panel tab  m mode  pgup/pgdn panel  q quit  r refresh "
+            }
+            _ => {
+                " esc back  tab section  j/k move  [ ] panel tab  pgup/pgdn panel  q quit  r refresh "
+            }
+        },
         View::JobDetail(Watch {
             section: JobSection::Diagnosis,
             ..
         }) => " esc back  tab section  j/k pgup/pgdn scroll  q quit  r refresh ",
         View::JobDetail(Watch {
-            section: JobSection::Configuration | JobSection::Accumulators,
+            section: JobSection::Configuration | JobSection::Accumulators | JobSection::Graph,
             ..
         }) => " esc back  tab section  j/k pgup/pgdn scroll  [ ] page  q quit  r refresh ",
         View::JobDetail(_) => {
@@ -623,7 +675,7 @@ pub fn format_millis(ms: i64) -> String {
     }
 }
 
-fn format_ago(epoch_ms: i64) -> String {
+pub fn format_ago(epoch_ms: i64) -> String {
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64);
@@ -685,6 +737,7 @@ fn format_duration(ms: i64) -> String {
 mod tests {
     use super::{
         ellipsize, format_bytes, format_count, format_duration, format_millis, format_rate,
+        sparkline,
     };
     use ratatui::text::Span;
 
@@ -695,6 +748,15 @@ mod tests {
         assert_eq!(format_duration(125_000), "2m 05s");
         assert_eq!(format_duration(3_723_000), "1h 02m");
         assert_eq!(format_duration(90_061_000), "1d 01h");
+    }
+
+    #[test]
+    fn a_sparkline_starts_at_zero_and_shows_the_latest_values() {
+        assert_eq!(sparkline(&[9.0, 0.0, 50.0, 100.0], 3), "▁▅█");
+        assert_eq!(sparkline(&[100.0, 99.0], 10), "██");
+        assert_eq!(sparkline(&[0.0, -5.0], 10), "▁▁");
+        assert_eq!(sparkline(&[], 10), "");
+        assert_eq!(sparkline(&[1.0], 0), "");
     }
 
     #[test]

@@ -6,12 +6,15 @@ use ratatui::style::Stylize;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 
+use super::flamegraph;
+use super::metrics::{self, Filter};
 use super::{
     MUTED, backpressure_style, busy_style, clamp_scroll, drilldown, ellipsize, format_ago,
     format_bytes, format_count, format_duration, format_rate, panel_tabs, ratio_span, state_style,
     vertex_label,
 };
-use crate::api::{JobDetail, LoadedPanel, PanelTab, Vertex, VertexTab};
+use crate::api::{FlameMode, JobDetail, LoadedPanel, PanelData, PanelTab, Vertex, VertexTab};
+use crate::history::MetricHistory;
 
 /// The tallest of the three columns, measured on the lines actually built so a field
 /// added later is scrolled to rather than clipped.
@@ -24,6 +27,15 @@ fn content_rows(detail: &JobDetail, vertex: &Vertex) -> u16 {
     u16::try_from(rows).unwrap_or(u16::MAX)
 }
 
+/// What the panel under the vertex table shows, apart from the vertex.
+#[derive(Clone, Copy)]
+pub struct PanelView<'a> {
+    pub tab: VertexTab,
+    pub filter: Filter<'a>,
+    pub history: &'a MetricHistory,
+    pub flame_mode: FlameMode,
+}
+
 /// The panel under the vertex table: the selected vertex in the tab chosen with `[` and
 /// `]`. `panel` is what the poller loaded for a tab other than Detail.
 pub fn render_panel(
@@ -31,7 +43,7 @@ pub fn render_panel(
     area: Rect,
     detail: &JobDetail,
     vertex: Option<&Vertex>,
-    tab: VertexTab,
+    view: PanelView,
     panel: Option<&LoadedPanel>,
     scroll: &mut u16,
 ) {
@@ -39,19 +51,68 @@ pub fn render_panel(
         frame.render_widget(Block::bordered(), area);
         return;
     };
-    let block = Block::bordered().title(tab_bar(detail, vertex, tab));
-    if tab == VertexTab::Detail {
-        render_detail(frame, area, block, detail, vertex, scroll);
-        return;
+    let title = tab_bar(
+        detail,
+        vertex,
+        view.tab,
+        area.width.saturating_sub(2).into(),
+    );
+    let block = Block::bordered().title(title);
+    let wanted = match view.tab {
+        VertexTab::Detail => {
+            render_detail(frame, area, block, detail, vertex, scroll);
+            return;
+        }
+        VertexTab::Metrics => PanelTab::Metrics(view.filter.applied.to_owned()),
+        VertexTab::FlameGraph => PanelTab::FlameGraph(view.flame_mode),
+        tab => PanelTab::Vertex(tab),
+    };
+    // While a new filter loads, what is being typed must stay visible.
+    let waiting = match view.tab {
+        VertexTab::Metrics => block
+            .clone()
+            .title_bottom(metrics::filter_note(view.filter, None)),
+        _ => block.clone(),
+    };
+    let wanted = (vertex.id.as_str(), &wanted);
+    match drilldown::loaded_data(frame, area, &waiting, wanted, panel) {
+        None => {}
+        Some(PanelData::Metrics(data)) => {
+            let context = (view.filter, view.history);
+            metrics::render(frame, area, block, data, context, scroll);
+        }
+        Some(PanelData::FlameGraph(graph)) => {
+            flamegraph::render(frame, area, block, (graph, view.flame_mode), scroll);
+        }
+        Some(data) => drilldown::render(frame, area, block, data, scroll),
     }
-    let wanted = (vertex.id.as_str(), PanelTab::Vertex(tab));
-    drilldown::render_loaded(frame, area, block, wanted, panel, scroll);
 }
 
-fn tab_bar<'a>(detail: &JobDetail, vertex: &Vertex, selected: VertexTab) -> Line<'a> {
+/// All tabs need 98 columns. On less, the first ones give way so that the selected one
+/// stays in view.
+fn tab_bar<'a>(detail: &JobDetail, vertex: &Vertex, selected: VertexTab, width: usize) -> Line<'a> {
     let number = format!(" #{} ", vertex_label(detail, &vertex.id));
     let tabs = VertexTab::ALL.map(|tab| (tab.title(), tab == selected));
-    panel_tabs(number, &tabs)
+    let first = first_tab(&tabs, width.saturating_sub(number.len()));
+    let prefix = if first > 0 {
+        format!("{number}… ")
+    } else {
+        number
+    };
+    panel_tabs(prefix, &tabs[first..])
+}
+
+fn first_tab(tabs: &[(&'static str, bool)], width: usize) -> usize {
+    const MORE: usize = 2;
+    let selected = tabs.iter().position(|tab| tab.1).unwrap_or(0);
+    let needed = |first: usize| -> usize {
+        let titles = tabs[first..=selected].iter();
+        let more = if first > 0 { MORE } else { 0 };
+        titles.map(|(title, _)| title.len() + 1).sum::<usize>() + more
+    };
+    (0..selected)
+        .find(|first| needed(*first) <= width)
+        .unwrap_or(selected)
 }
 
 /// The selected vertex as the Web Dashboard's vertex Detail tab shows it: operator tree
@@ -165,4 +226,22 @@ fn traffic_fields(vertex: &Vertex) -> Vec<Line<'_>> {
             ),
         ),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_the_selected_tab_in_view_on_a_narrow_terminal() {
+        let first = |selected: VertexTab, width| {
+            let tabs = VertexTab::ALL.map(|tab| (tab.title(), tab == selected));
+            first_tab(&tabs, width)
+        };
+
+        assert_eq!(first(VertexTab::Detail, 74), 0);
+        assert_eq!(first(VertexTab::FlameGraph, 200), 0);
+        assert_eq!(first(VertexTab::FlameGraph, 74), 3);
+        assert_eq!(first(VertexTab::FlameGraph, 3), 8);
+    }
 }
