@@ -15,13 +15,19 @@ Change one setting at a time, then watch the same screen again to see whether it
 
 1. Read the header line. `slots N/M free` tells whether there is room to add parallelism,
    and the job counts show at a glance whether anything has failed.
-2. In the Jobs view, look at STATE. RESTARTING or FAILING means the job is recovering
-   from a failure right now; the Exceptions section shows how often that happened.
-   DURATION counts from when the job was submitted and does not reset on a restart.
+2. In the Jobs view, look at DIAG first: `●` marks the jobs with a problem. Then look at
+   STATE. RESTARTING or FAILING means the job is recovering from a failure right now; the
+   Exceptions section shows how often that happened. DURATION counts from when the job
+   was submitted and does not reset on a restart.
 3. Press `Enter` on the job. The Vertices section answers "is it slow?", Checkpoints
    answers "is state safe?", and Exceptions answers "why did it fail or restart?".
+   While the job runs, the line under its name shows the most severe problem flinktop
+   found, and Diagnosis, on `4`, explains it. For a failed job it explains the failure.
+   The rules follow the sections below.
 4. Press `Tab` from the Jobs view to reach the Cluster view. It answers "is a machine in
-   trouble?" through CPU, heap and heartbeat per TaskManager.
+   trouble?" through CPU, heap and heartbeat per TaskManager. The line above the table
+   names the most severe memory or heartbeat problem, and `●` marks the nodes that have
+   one; select a marked node to read what to do.
 
 ## The job is slow or falls behind
 
@@ -118,6 +124,8 @@ labels, and other tasks that failed at the same time in yellow.
 | `OutOfMemoryError: Metaspace` | Too many classes loaded, often after many restarts or job submissions in a session cluster. | `taskmanager.memory.jvm-metaspace.size`. |
 | `OutOfMemoryError: Direct buffer memory` | User code or a connector uses more direct memory than reserved. | `taskmanager.memory.task.off-heap.size`. |
 | `Insufficient number of network buffers` | Too little network memory for the number of channels, typically after raising parallelism. | `taskmanager.memory.network.fraction`, `taskmanager.memory.network.min`, `taskmanager.memory.network.max`. |
+| `OutOfMemoryError: unable to create native thread` | The process limit of the machine or container is reached, often because of clients that are created again and again and never closed. | No Flink setting. Close the clients, or raise the limit, such as `ulimit -u`. |
+| `NoResourceAvailableException` | Fewer free slots than the job needs, for example after a TaskManager was lost. | Bring the TaskManager back or add one, or lower the parallelism. |
 | A connection or timeout error from an external system | The source or sink system was unavailable. | Fix the external system. A restart strategy with backoff gives it time to recover. |
 | The same exception again right after every restart | A bad record or bad configuration that a restart cannot fix. | Fix the job or the input. Restarting will not help. |
 
@@ -204,4 +212,4 @@ cluster node. The [roadmap](ROADMAP.md) tracks when each arrives in flinktop.
 | Question | Where to look today |
 |---|---|
 | Garbage collection counts and times | `/taskmanagers/<id>` |
-| The cluster's effective configuration | `/jobmanager/config` |
+| The cluster's whole configuration; Diagnosis shows only the settings it suggests | `/jobmanager/config` |

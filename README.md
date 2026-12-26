@@ -2,24 +2,69 @@
 
 [한국어](README.ko.md)
 
-Terminal UI monitor for Apache Flink clusters.
+[![Release](https://img.shields.io/github/v/release/heonny/flinktop)](https://github.com/heonny/flinktop/releases/latest)
+[![License](https://img.shields.io/github/license/heonny/flinktop)](LICENSE)
 
-![Jobs view: running, canceled, failed and finished jobs](docs/img/jobs.png)
+A terminal UI for Apache Flink clusters that shows what the Web Dashboard shows, and says
+what to look at first and which setting to consider.
 
-Built for on-site maintenance where the JobManager web port is not reachable from your laptop:
-SSH into a cluster node and run `flinktop` there. It reads the same REST API the Flink Web
-Dashboard uses, ships as a single binary, and only reads, so it never changes cluster state.
+![Jobs view: the DIAG column marks a bottleneck and a job in a restart loop](docs/img/jobs.png)
 
-Supports Flink 2.0 and later. Tested against 2.0.0, 2.2.1 and 2.3.1.
+It is built for on-site maintenance where the JobManager's web port cannot be reached from
+your laptop: SSH into a cluster node and run `flinktop` there. It is a single binary that
+reads the same REST API as the Web Dashboard. It only reads, so it never changes the
+cluster, and it connects to nothing but the address you give it.
 
-What to look at when a job is slow, fails, or runs short of memory, and which Flink
-settings to change then, is in the [troubleshooting guide](GUIDE.md).
+- **Jobs:** vertices with busy time, back pressure and throughput, per-subtask details,
+  checkpoints and exceptions
+- **Cluster:** CPU, heap, managed memory and heartbeat of every node, with logs, stdout and
+  thread dumps
+- **Diagnosis:** bottlenecks, failing checkpoints, kinds of `OutOfMemoryError`, restart
+  loops and lost TaskManagers, each with evidence, steps, and the current value of the
+  settings it suggests
+
+When a job is slow, fails, or runs short of memory, the [troubleshooting guide](GUIDE.md)
+goes from the symptom to the cause.
+
+## Requirements
+
+- Flink 2.0 or later. Tested against 2.0.0, 2.2.1 and 2.3.1.
+- A REST endpoint served over plain HTTP. HTTPS and authentication are not supported yet;
+  HTTPS is on the [roadmap](ROADMAP.md).
+
+## Install
+
+Download the archive for your platform from the
+[latest release](https://github.com/heonny/flinktop/releases/latest):
+
+| Platform | Archive ends in |
+|---|---|
+| Linux x86_64 | `x86_64-unknown-linux-musl.tar.gz` |
+| Linux arm64 | `aarch64-unknown-linux-musl.tar.gz` |
+| macOS on Apple silicon | `aarch64-apple-darwin.tar.gz` |
+| Windows x86_64 | `x86_64-pc-windows-msvc.zip` |
+
+The Linux binaries are static and need nothing installed, so on an air-gapped server it is
+enough to copy the archive over with `scp`. Each release has a `SHA256SUMS` file. To check
+and unpack an archive on Linux:
+
+```bash
+sha256sum --check --ignore-missing SHA256SUMS
+tar -xzf flinktop-*-x86_64-unknown-linux-musl.tar.gz
+```
+
+With Rust 1.88 or later, you can build it instead:
+
+```bash
+cargo install --locked --git https://github.com/heonny/flinktop
+```
 
 ## Usage
 
 ```bash
 flinktop                                  # http://localhost:8081, refresh every 2s
 flinktop --url http://jobmanager:8081 --interval 5
+flinktop --lang ko                        # the diagnosis in Korean
 ```
 
 | Key | Action |
@@ -29,12 +74,12 @@ flinktop --url http://jobmanager:8081 --interval 5
 | `Tab` | Switch between the Jobs and Cluster views, a job's sections, or a node's tabs |
 | `1` to `4` | Jump to a job's section or a node's tab by number |
 | `[` / `]` | Switch the tab of the panel under the vertex table |
-| `PageUp` / `PageDown` | Scroll the panel under the vertex or exception table, or a page of text |
+| `PageUp` / `PageDown` | Scroll the panel under a table, the Diagnosis section, or a page of text |
 | `g` / `G` | Jump to the top or the end of a log or thread dump |
 | `/`, `n` / `N` | Search a log or thread dump, ignoring the case of ASCII letters, then go to the next or previous match |
 | `f` | Follow a log: reload it every refresh interval and stay at its end |
 | `Esc` / `h` / `←` | Back one level; quits from the job list |
-| `r` | Refresh now; in a node view, reload the open tab |
+| `r` | Refresh now, including data that is otherwise reused for some seconds; in a node view, reload the open tab |
 | `q` | Quit |
 
 Cells that do not fit end in `…`. In a job, the panel under each table shows the selected
@@ -59,14 +104,52 @@ as it usually does in containers, there are no log files to show; read them with
 
 ![A TaskManager's log in the node view](docs/img/node-log.png)
 
-## Build a portable Linux binary
+## Diagnosis
 
-```bash
-rustup target add x86_64-unknown-linux-musl
-cargo build --release --target x86_64-unknown-linux-musl
-```
+The advice comes from fixed rules applied to the numbers flinktop reads, so the same
+numbers always give the same answer.
 
-The result has no runtime dependencies, so it can be copied to an air-gapped server with `scp`.
+![The Diagnosis section: a bottleneck with its evidence, steps and settings](docs/img/diagnosis.png)
+
+**In a job**, the line under its name states the most severe problem. The Vertices section
+marks a bottleneck with `●`, and the Diagnosis section, on `4`, lists every finding. It
+covers bottlenecks, back pressure, checkpoints and failures of the last hour, and explains
+why a failed job failed. A bottleneck is reported once it has lasted 20 seconds.
+
+**In the Cluster view**, it reports a heap that stays full for a minute, a full metaspace,
+heartbeats that stop, and TaskManagers that disappear while flinktop runs.
+
+**Current values** stand in brackets next to each suggested setting:
+
+| Shown | Meaning |
+|---|---|
+| `now …` | In effect for the job or the TaskManagers, as Flink reports it; a range when TaskManagers differ |
+| `cluster config …` | What the JobManager was started with. A job or a TaskManager's own configuration can override it. |
+| `not in cluster config` | Not set there, so Flink's default applies unless the job sets it |
+| `current value unknown` | Flink did not answer |
+
+**In the Jobs view**, the DIAG column sums this up for every job, and the line above the
+table explains the selected one:
+
+| DIAG | Meaning |
+|---|---|
+| `●2` | Two findings; red when one is critical, else yellow |
+| `○` | A possible problem, still being confirmed |
+| `ok` | Nothing found |
+| `?` | Something could not be judged, such as a source for which Flink reports no busy time |
+| `…` | Not checked yet |
+| `-` | Finished or canceled |
+
+flinktop checks each job at most every 10 seconds, only while the Jobs view is open, and
+spends at most about a quarter of the time on it. One check takes a request per vertex and
+four more. On a slow connection with many jobs, the column fills in over several refreshes.
+
+## Contributing
+
+Bug reports, ideas and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains
+how to build, test and try a change against a local Flink cluster. Please report security
+problems as [SECURITY.md](SECURITY.md) describes. Changes per release are in the
+[changelog](CHANGELOG.md), and plans in the [roadmap](ROADMAP.md).
 
 ## License
 

@@ -1,0 +1,81 @@
+# Contributing to flinktop
+
+Bug reports, ideas and pull requests are welcome, in English or Korean.
+
+## Reporting a bug
+
+Open an [issue](https://github.com/heonny/flinktop/issues) with the flinktop version from
+`flinktop --version`, the Flink version, what you did, what you expected and what you saw.
+For wrong numbers or wrong advice, the matching REST response helps most, for example:
+
+```bash
+curl http://localhost:8081/jobs/<job-id>
+```
+
+Remove host names, credentials and business data first. Report security problems as
+[SECURITY.md](SECURITY.md) describes.
+
+## Before a larger change
+
+Open an issue first. The [roadmap](ROADMAP.md) shows what is planned. Two limits are
+deliberate: flinktop only reads from the cluster, and it stays a single binary that runs on
+an air-gapped server.
+
+## Build and test
+
+You need Rust 1.88 or later.
+
+```bash
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+```
+
+To try a change against a real cluster, start one with Docker:
+
+```bash
+docker network create flink
+docker run -d --name jobmanager --network flink -p 8081:8081 -e FLINK_PROPERTIES="jobmanager.rpc.address: jobmanager" flink:2.2.1 jobmanager
+docker run -d --name taskmanager --network flink -e FLINK_PROPERTIES="jobmanager.rpc.address: jobmanager" flink:2.2.1 taskmanager
+docker exec jobmanager ./bin/flink run -d examples/streaming/StateMachineExample.jar
+cargo run
+```
+
+## Where things are
+
+| Path | Contents |
+|---|---|
+| `src/main.rs` | Arguments, app state, key handling and the refresh thread |
+| `src/api.rs`, `src/api/` | REST client and response types |
+| `src/diagnosis.rs`, `src/diagnosis/` | Rules that turn measurements into findings |
+| `src/scan.rs` | Background diagnosis of all jobs for the Jobs view |
+| `src/node.rs`, `src/viewer.rs` | Logs and thread dumps |
+| `src/ui.rs`, `src/ui/` | Drawing; `src/ui/advice/` puts findings into words |
+
+## Guidelines
+
+- **Missing data is not good news.** When Flink does not report a value, show that it is
+  unknown.
+- **Count the requests.** Every request goes to the JobManager of a cluster that may already
+  be in trouble. Load only what the open view needs.
+- **Test rules without a cluster.** A new diagnosis rule needs a test for when it applies and
+  one for when it must stay silent.
+- **Keep the languages together.** Advice exists in English and Korean in the code, and in
+  `GUIDE.md` and `GUIDE.ko.md`. Change all of them in one pull request, and likewise
+  `README.md` and `README.ko.md`. If you do not write Korean, say so in the pull request.
+- **Check option names.** Verify a Flink option against the documentation of Flink 2.x before
+  suggesting it.
+- **Record user-visible changes** in `CHANGELOG.md`.
+
+Commit messages start with a type, such as `feat: add ...`, `fix:`, `docs:`, `refactor:`,
+`test:`, `ci:` or `chore:`, and the body says why.
+
+## Releasing
+
+For maintainers: set the version in `Cargo.toml`, run `cargo build` so that `Cargo.lock`
+follows, date the section in `CHANGELOG.md`, commit, and push a tag such as `v0.3.0`. The
+release workflow checks that the tag matches the version, then builds and publishes the
+binaries.
+
+By contributing, you agree that your work is licensed under the
+[Apache License, Version 2.0](LICENSE).

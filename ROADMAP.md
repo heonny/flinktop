@@ -1,8 +1,8 @@
 # Roadmap
 
-Goal: everything the Flink Web Dashboard can show, in the terminal. The first target is
-every read-only view. Actions that change a cluster, such as cancel, savepoint, rescale
-and submit, come after, behind an explicit opt-in.
+Goal: everything the Flink Web Dashboard can show, in the terminal, and advice on what to do
+about it. The first target is every read-only view. Actions that change a cluster, such as
+cancel, savepoint, rescale and submit, come after, behind an explicit opt-in.
 
 Endpoints below were checked with GET against Flink 2.2.1. "Off on 2.2.1" means the
 cluster answered but the feature is disabled by configuration there.
@@ -57,6 +57,24 @@ Left for later: earlier attempts of a subtask, from `.../subtasks/:n/attempts/:a
 panel's rows cannot be selected yet, so there is nowhere to open one from. On 2.3.1 the
 back pressure endpoint answers 500 for a failed vertex whose subtasks never ran; the tab
 shows that error as it is.
+
+## Diagnosis, done in v0.3.0
+
+Not in the Web Dashboard: flinktop says where to look and what to do about it.
+
+| Diagnosed | Where |
+|---|---|
+| Bottlenecks, back pressure and checkpoints | the open job |
+| Exceptions by kind, and restart loops | the open job |
+| Heap, metaspace, heartbeats and lost TaskManagers | the Cluster view |
+| Current values next to the suggested settings, from `/jobmanager/config` | wherever a setting is suggested |
+| All of a job's findings in one mark | the DIAG column of the Jobs view |
+
+The request cost of the DIAG column, measured against Flink 2.2.1 with 30 jobs of 4 vertices:
+one round is 242 requests and took 39 ms on the same machine, and 1.4 s and 7.6 s with 5 ms
+and 30 ms added to each round trip. The JobManager's CPU use went from 5.5% to 7.7% of a
+core with a round every 10 s. Time is the limit rather than load, so the check runs in a
+thread of its own.
 
 ## M3: checkpoint and job details
 

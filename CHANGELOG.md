@@ -1,0 +1,57 @@
+# Changelog
+
+What changed for users in each release. Versions follow
+[Semantic Versioning](https://semver.org/); before 1.0, a minor release may change keys or
+options.
+
+## 0.3.0 - 2026-12-26
+
+### Added
+
+- Diagnosis of jobs by fixed rules: bottlenecks, back pressure, slow and failing
+  checkpoints, kinds of `OutOfMemoryError`, restart loops, lost TaskManagers and other
+  failures. A new Diagnosis section, on `4`, gives the evidence, what to do and which Flink
+  settings to consider, and a line under the job's name states the most severe problem.
+- Diagnosis of nodes in the Cluster view: a heap that stays full, a full metaspace,
+  heartbeats that stop, and TaskManagers that disappear.
+- The current value of each suggested setting.
+- A DIAG column in the Jobs view that marks the jobs with a problem.
+- `--lang ko` shows the diagnosis in Korean.
+
+### Changed
+
+- `4` and `Tab` in a job also reach the Diagnosis section.
+- Once a bottleneck is found, the vertices waiting for it are toned down, so that only the
+  cause stands out in red.
+- `PageUp` and `PageDown` scroll the panel of the Cluster view.
+
+### Fixed
+
+- A source without a busy time, which Flink reports as `NaN`, lost its back pressure and
+  throughput as well.
+- The Checkpoints section of a batch job showed an HTTP 404 error instead of saying that
+  checkpointing is not enabled.
+
+## 0.2.1 - 2026-12-10
+
+### Fixed
+
+- The panel under the vertex table keeps one height in every tab.
+
+## 0.2.0 - 2026-12-10
+
+### Added
+
+- Logs, stdout, log files and thread dumps of the JobManager and the TaskManagers, with
+  search and follow.
+- Tabs in the panel under the vertex table: SubTasks, TaskManagers, BackPressure,
+  Watermarks, Accumulators and Timeline.
+- A troubleshooting guide, and the README and the guide in Korean.
+
+### Changed
+
+- The TaskManagers view became the Cluster view, with the JobManager in its first row.
+
+## 0.1.0 - 2026-12-09
+
+First release: jobs, vertices, checkpoints, exceptions and TaskManagers.

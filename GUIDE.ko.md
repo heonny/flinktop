@@ -14,13 +14,17 @@ flinktop은 읽기만 합니다. 아래의 모든 변경은 Flink 쪽에서 합�
 
 1. 헤더 줄을 읽습니다. `slots N/M free`로 병렬도를 늘릴 여유가 있는지 알 수 있고, job 개수로
    실패한 job이 있는지 바로 보입니다.
-2. Jobs 화면에서 STATE를 봅니다. RESTARTING이나 FAILING이면 job이 지금 실패에서 회복하는
-   중이고, 얼마나 자주 그랬는지는 Exceptions 절에 나옵니다. DURATION은 job을 제출한 시점부터
-   세며 재시작해도 초기화되지 않습니다.
+2. Jobs 화면에서 DIAG부터 봅니다. `●`가 붙은 job에 문제가 있습니다. 그다음 STATE를 봅니다.
+   RESTARTING이나 FAILING이면 job이 지금 실패에서 회복하는 중이고, 얼마나 자주 그랬는지는
+   Exceptions 절에 나옵니다. DURATION은 job을 제출한 시점부터 세며 재시작해도 초기화되지 않습니다.
 3. job에서 `Enter`를 누릅니다. Vertices 절은 "느린가?", Checkpoints 절은 "상태가 안전하게
    저장되는가?", Exceptions 절은 "왜 실패하거나 재시작했는가?"에 답합니다.
+   job이 실행 중이면 job 이름 아래 줄에 flinktop이 찾은 가장 심각한 문제가 나오고, `4`로 여는
+   Diagnosis 절이 이를 설명합니다. 실패한 job이라면 실패 원인을 설명합니다. 규칙은 아래 각 절을
+   따릅니다.
 4. Jobs 화면에서 `Tab`을 누르면 Cluster 화면으로 갑니다. TaskManager별 CPU, heap, heartbeat로
-   "문제 있는 장비가 있는가?"에 답합니다.
+   "문제 있는 장비가 있는가?"에 답합니다. 표 위의 줄은 가장 심각한 메모리나 heartbeat 문제를
+   알려 주고, 문제가 있는 노드에는 `●`가 붙습니다. 그 노드를 선택하면 할 일을 읽을 수 있습니다.
 
 ## job이 느리거나 처리가 밀릴 때
 
@@ -114,6 +118,8 @@ TaskManager도 함께 나옵니다. 행을 선택하면 전체 stack trace, fail
 | `OutOfMemoryError: Metaspace` | 로드된 클래스가 너무 많습니다. session 클러스터에서 재시작이나 job 제출이 반복된 뒤에 자주 생깁니다. | `taskmanager.memory.jvm-metaspace.size` |
 | `OutOfMemoryError: Direct buffer memory` | 사용자 코드나 connector가 예약된 것보다 많은 direct memory를 씁니다. | `taskmanager.memory.task.off-heap.size` |
 | `Insufficient number of network buffers` | 채널 수에 비해 network memory가 부족합니다. 병렬도를 높인 뒤에 흔히 생깁니다. | `taskmanager.memory.network.fraction`, `taskmanager.memory.network.min`, `taskmanager.memory.network.max` |
+| `OutOfMemoryError: unable to create native thread` | 장비나 container의 프로세스 한도에 닿았습니다. client를 계속 새로 만들고 닫지 않는 경우가 많습니다. | Flink 설정으로는 풀리지 않습니다. client를 닫거나 `ulimit -u` 같은 한도를 늘립니다. |
+| `NoResourceAvailableException` | job에 필요한 만큼 남은 slot이 없습니다. TaskManager가 사라진 뒤에 생기기도 합니다. | TaskManager를 복구하거나 추가합니다. 또는 병렬도를 낮춥니다. |
 | 외부 시스템의 연결 오류나 timeout | source나 sink 시스템을 쓸 수 없었습니다. | 외부 시스템을 고칩니다. backoff가 있는 restart strategy는 외부 시스템이 회복할 시간을 줍니다. |
 | 재시작할 때마다 곧바로 같은 exception | 재시작으로는 고쳐지지 않는 잘못된 레코드나 설정입니다. | job이나 입력을 고칩니다. 재시작은 도움이 되지 않습니다. |
 
@@ -192,4 +198,4 @@ flinktop에서도 log를 보려면 Flink의 log4j가 log 디렉터리의 파일�
 | 질문 | 지금 볼 곳 |
 |---|---|
 | garbage collection 횟수와 시간 | `/taskmanagers/<id>` |
-| 클러스터에 실제로 적용된 설정 | `/jobmanager/config` |
+| 클러스터 설정 전체. Diagnosis는 추천하는 설정만 보여 줍니다 | `/jobmanager/config` |

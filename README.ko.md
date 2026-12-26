@@ -2,24 +2,64 @@
 
 [English](README.md)
 
-Apache Flink 클러스터를 위한 터미널 UI 모니터입니다.
+[![Release](https://img.shields.io/github/v/release/heonny/flinktop)](https://github.com/heonny/flinktop/releases/latest)
+[![License](https://img.shields.io/github/license/heonny/flinktop)](LICENSE)
 
-![Jobs 화면: 실행 중, 취소, 실패, 완료된 job](docs/img/jobs.png)
+Apache Flink 클러스터를 위한 터미널 UI입니다. Web Dashboard가 보여 주는 정보에 더해, 어디를 먼저
+보고 어떤 설정을 검토할지 알려 줍니다.
+
+![Jobs 화면: DIAG 열이 병목과 재시작을 반복하는 job을 표시한 모습](docs/img/jobs.png)
 
 노트북에서 JobManager 웹 포트에 접근할 수 없는 현장 유지보수를 위해 만들었습니다. 클러스터
-노드에 SSH로 접속해 그곳에서 `flinktop`을 실행하면 됩니다. Flink Web Dashboard가 쓰는 것과 같은
-REST API를 읽고, 단일 바이너리로 배포되며, 읽기만 하므로 클러스터 상태를 바꾸지 않습니다.
+노드에 SSH로 접속해 그곳에서 `flinktop`을 실행하면 됩니다. 단일 바이너리이고, Web Dashboard와 같은
+REST API를 읽습니다. 읽기만 하므로 클러스터를 바꾸지 않으며, 지정한 주소 외에는 어디에도 연결하지
+않습니다.
 
-Flink 2.0 이상을 지원합니다. 2.0.0, 2.2.1, 2.3.1에서 테스트했습니다.
+- **Jobs:** vertex별 busy 시간, back pressure, 처리량과 subtask별 상세, 체크포인트, exception
+- **Cluster:** 노드별 CPU, heap, managed memory, heartbeat와 log, stdout, thread dump
+- **진단:** 병목, 체크포인트 실패, `OutOfMemoryError` 종류, 재시작 반복, 사라진 TaskManager를 찾아
+  근거와 할 일, 검토할 설정의 현재 값을 함께 표시
 
-job이 느리거나 실패하거나 메모리가 부족할 때 무엇을 보고 어떤 Flink 설정을 바꿀지는
-[문제 진단 가이드](GUIDE.ko.md)에 정리했습니다.
+job이 느리거나 실패하거나 메모리가 부족할 때는 [문제 진단 가이드](GUIDE.ko.md)를 보세요. 증상에서
+시작해 원인을 찾아갑니다.
+
+## 요구 사항
+
+- Flink 2.0 이상. 2.0.0, 2.2.1, 2.3.1에서 테스트했습니다.
+- HTTP로 제공되는 REST endpoint. HTTPS와 인증은 아직 지원하지 않습니다. HTTPS는
+  [로드맵](ROADMAP.md)에 있습니다.
+
+## 설치
+
+[최신 릴리즈](https://github.com/heonny/flinktop/releases/latest)에서 플랫폼에 맞는 파일을 받으세요.
+
+| 플랫폼 | 파일 이름의 끝부분 |
+|---|---|
+| Linux x86_64 | `x86_64-unknown-linux-musl.tar.gz` |
+| Linux arm64 | `aarch64-unknown-linux-musl.tar.gz` |
+| Apple silicon macOS | `aarch64-apple-darwin.tar.gz` |
+| Windows x86_64 | `x86_64-pc-windows-msvc.zip` |
+
+Linux 바이너리는 정적으로 링크되어 따로 설치할 것이 없습니다. 인터넷이 끊긴 서버에는 `scp`로 파일만
+복사하면 됩니다. 릴리즈마다 `SHA256SUMS` 파일이 있습니다. Linux에서 파일을 검증하고 푸는 방법입니다.
+
+```bash
+sha256sum --check --ignore-missing SHA256SUMS
+tar -xzf flinktop-*-x86_64-unknown-linux-musl.tar.gz
+```
+
+Rust 1.88 이상이 있으면 직접 빌드할 수도 있습니다.
+
+```bash
+cargo install --locked --git https://github.com/heonny/flinktop
+```
 
 ## 사용법
 
 ```bash
 flinktop                                  # http://localhost:8081, 2초마다 갱신
 flinktop --url http://jobmanager:8081 --interval 5
+flinktop --lang ko                        # 진단을 한국어로 표시
 ```
 
 | 키 | 동작 |
@@ -29,12 +69,12 @@ flinktop --url http://jobmanager:8081 --interval 5
 | `Tab` | Jobs와 Cluster 화면, job의 절, 노드의 탭 사이 전환 |
 | `1`부터 `4` | 번호로 job의 절이나 노드의 탭으로 바로 이동 |
 | `[` / `]` | vertex 표 아래 패널의 탭 전환 |
-| `PageUp` / `PageDown` | vertex나 exception 표 아래 패널 스크롤, 또는 텍스트 한 페이지 이동 |
+| `PageUp` / `PageDown` | 표 아래 패널이나 Diagnosis 절 스크롤, 또는 텍스트 한 페이지 이동 |
 | `g` / `G` | log나 thread dump의 맨 위 또는 맨 끝으로 이동 |
 | `/`, `n` / `N` | log나 thread dump 검색. ASCII 영문자는 대소문자를 구분하지 않으며, 다음이나 이전 결과로 이동 |
 | `f` | log 따라가기. 갱신 주기마다 다시 읽고 끝에 머무름 |
 | `Esc` / `h` / `←` | 한 단계 뒤로. job 목록에서는 종료 |
-| `r` | 지금 갱신. 노드 화면에서는 열린 탭을 다시 읽음 |
+| `r` | 지금 갱신. 몇 초 동안 재사용하던 데이터도 다시 읽음. 노드 화면에서는 열린 탭을 다시 읽음 |
 | `q` | 종료 |
 
 칸에 다 들어가지 않는 값은 `…`로 끝납니다. job 안에서는 각 표 아래 패널이 선택한 행을 자세히
@@ -58,14 +98,50 @@ Cluster 화면은 JobManager와 각 TaskManager를 나열하고, slot, CPU 부�
 
 ![노드 화면에서 본 TaskManager의 log](docs/img/node-log.png)
 
-## 이식 가능한 Linux 바이너리 빌드
+## 진단
 
-```bash
-rustup target add x86_64-unknown-linux-musl
-cargo build --release --target x86_64-unknown-linux-musl
-```
+진단은 flinktop이 읽은 수치에 정해진 규칙을 적용한 결과입니다. 수치가 같으면 답도 항상 같습니다.
 
-결과물은 런타임 의존성이 없어서 `scp`로 인터넷이 끊긴 서버에 복사해 쓸 수 있습니다.
+![Diagnosis 절: 병목의 근거, 할 일, 검토할 설정](docs/img/diagnosis.png)
+
+**job 화면**에서는 job 이름 아래 줄에 가장 심각한 문제가 나옵니다. Vertices 절은 병목에 `●`를 붙이고,
+`4`로 여는 Diagnosis 절은 찾은 문제를 모두 보여 줍니다. 병목, back pressure, 체크포인트, 최근 1시간의
+실패를 진단하고, 실패한 job은 그 원인을 설명합니다. 병목은 20초 동안 이어진 뒤에 알립니다.
+
+**Cluster 화면**에서는 1분 동안 가득 찬 heap, 가득 찬 metaspace, 멈춘 heartbeat, flinktop을 켜 둔 동안
+사라진 TaskManager를 알려 줍니다.
+
+**현재 값**은 추천하는 설정 옆 대괄호에 나옵니다.
+
+| 표시 | 의미 |
+|---|---|
+| `현재 …` | job이나 TaskManager에 적용 중이라고 Flink가 알려 준 값입니다. TaskManager마다 다르면 범위로 나옵니다. |
+| `클러스터 설정 …` | JobManager가 시작할 때 받은 값입니다. job이나 TaskManager 자체 설정이 덮어쓸 수 있습니다. |
+| `클러스터 설정에 없음` | 거기서 정하지 않았습니다. job도 정하지 않았다면 Flink 기본값이 적용됩니다. |
+| `현재 값을 읽지 못함` | Flink가 응답하지 않았습니다. |
+
+**Jobs 화면**의 DIAG 열은 모든 job의 진단을 요약하고, 표 위의 줄은 선택한 job을 설명합니다.
+
+| DIAG | 의미 |
+|---|---|
+| `●2` | 문제 2건. 심각한 문제가 있으면 빨강, 아니면 노랑입니다. |
+| `○` | 문제일 수 있어 확인하는 중입니다. |
+| `ok` | 찾은 문제가 없습니다. |
+| `?` | 판단하지 못한 부분이 있습니다. Flink가 source의 BUSY를 주지 않는 경우 등입니다. |
+| `…` | 아직 확인하지 않았습니다. |
+| `-` | 완료됐거나 취소된 job입니다. |
+
+flinktop은 Jobs 화면이 열려 있는 동안에만 job마다 최대 10초에 한 번 확인하고, 여기에 전체 시간의
+약 1/4까지만 씁니다. 한 번 확인할 때 vertex마다 요청 1건과 추가 요청 4건을 보냅니다. 연결이 느리고
+job이 많으면 여러 번 갱신하는 동안 열이 차례로 채워집니다.
+
+## 기여
+
+버그 제보, 제안, pull request를 환영합니다. 빌드와 테스트 방법, 로컬 Flink 클러스터에서 변경을
+확인하는 방법은 [CONTRIBUTING.md](CONTRIBUTING.md)에 있습니다. 보안 문제는
+[SECURITY.md](SECURITY.md)의 안내에 따라 알려 주세요. 릴리즈별 변경 사항은
+[변경 이력](CHANGELOG.md)에, 앞으로의 계획은 [로드맵](ROADMAP.md)에 있습니다. 이 문서들은 영어로
+씁니다.
 
 ## 라이선스
 
