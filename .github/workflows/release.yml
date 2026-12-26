@@ -51,7 +51,17 @@ jobs:
           toolchain: stable
           targets: ${{ matrix.target }}
 
+      # The TLS library has C code, which has to be compiled for musl as well.
+      - if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
       - run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Check that the binary is static
+        if: contains(matrix.target, 'musl')
+        env:
+          TARGET: ${{ matrix.target }}
+        run: file "target/$TARGET/release/flinktop" | grep -E 'static(ally|-pie) linked'
 
       - name: Package
         shell: bash

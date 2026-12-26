@@ -46,6 +46,58 @@ jobs:
           toolchain: stable
       - run: cargo test --locked
 
+  flink:
+    name: Every screen against Flink ${{ matrix.flink }}${{ matrix.tls && ' over HTTPS' || '' }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        flink: ["2.0", "2.1", "2.2", "2.3"]
+        tls: [false]
+        include:
+          - { flink: "2.3", tls: true }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - run: cargo build --locked
+      - run: command -v tmux || (sudo apt-get update && sudo apt-get install -y tmux)
+
+      - name: Start Flink
+        env:
+          IMAGE: flink:${{ matrix.flink }}
+          TLS: ${{ matrix.tls }}
+        run: tools/start-flink.sh "$IMAGE" "$TLS"
+
+      - name: Open every screen
+        env:
+          TLS: ${{ matrix.tls }}
+        run: |
+          if [ "$TLS" = true ]; then
+            tools/smoke.sh target/debug/flinktop https://localhost:8081 --ca-cert flink-tls/ca.pem
+            tools/smoke-tls.sh target/debug/flinktop https://localhost:8081 flink-tls/ca.pem
+          else
+            tools/smoke.sh target/debug/flinktop http://localhost:8081
+          fi
+
+  static:
+    name: Build a static Linux binary
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          targets: x86_64-unknown-linux-musl
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo build --locked --target x86_64-unknown-linux-musl
+      - run: file target/x86_64-unknown-linux-musl/debug/flinktop | grep -E 'static(ally|-pie) linked'
+
   minimum-rust:
     name: Build with the minimum Rust version
     runs-on: ubuntu-24.04
