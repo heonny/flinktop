@@ -58,6 +58,8 @@ subtask 단위의 질문은 vertex 표 아래 패널이 답합니다. `[`와 `]`
 | Watermarks | event time이 전진하는가. watermark가 가장 낮은 subtask, 또는 다른 subtask에는 있는데 아직 받지 못한 subtask에 표시가 붙습니다. 이 subtask가 이 vertex를 읽는 쪽의 event time을 붙잡습니다. source는 입력 watermark가 없어 탭이 비어 있습니다. |
 | Accumulators | vertex 전체와 subtask별 user accumulator입니다. |
 | Timeline | 각 subtask가 언제 어느 상태에 들어갔는지를 막대로, CREATED부터 RUNNING까지 걸린 시간을 숫자로 보여 줍니다. |
+| Metrics | 지표가 시간에 따라 어떻게 변하는가. 예를 들어 `pendingRecords`는 Kafka source가 얼마나 밀렸는지 보여 줍니다. `/`를 눌러 이름으로 지표를 고릅니다. MAX는 가장 높은 subtask의 값, SUM은 모두 더한 값입니다. |
+| FlameGraph | 바쁜 vertex를 바쁘게 하는 코드는 무엇인가. 가장 긴 막대를 따라 내려가 굵은 행을 찾으세요. 직접 작성한 코드입니다. |
 
 병렬도를 높이기 전에 flinktop에 나오는 두 가지 한계를 확인하세요.
 
@@ -210,6 +212,6 @@ flinktop에서도 log를 보려면 Flink의 log4j가 log 디렉터리의 파일�
 
 ## flinktop이 아직 보여 주지 않는 것
 
-원하는 지표를 골라 추이를 보는 기능, job graph 그림, flame graph는 아직 Web Dashboard를 보거나 클러스터
-노드에서 REST API를 `curl`로 호출해야 합니다. 각 항목이 언제 flinktop에 들어올지는
-[로드맵](ROADMAP.md)에서 관리합니다.
+Web Dashboard의 읽기 전용 화면 중 Data Skew 화면, subtask의 이전 시도, profiler 결과 파일은 아직 볼 수
+없습니다. job 취소나 savepoint 같은 작업도 할 수 없습니다. 다음 계획은 [로드맵](ROADMAP.md)에
+있습니다.

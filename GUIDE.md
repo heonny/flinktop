@@ -61,6 +61,8 @@ its tabs for the selected vertex:
 | Watermarks | Whether event time advances. A subtask is marked when it has the lowest watermark, or none while the others have one; it holds back whatever reads from this vertex. A source has no input watermark, so its tab is empty. |
 | Accumulators | User accumulators, for the vertex and per subtask. |
 | Timeline | When each subtask entered each state, as a bar, and how long it took from CREATED to RUNNING. |
+| Metrics | How a metric moves over time, such as `pendingRecords`, how far a Kafka source is behind. Press `/` to choose metrics by name. MAX is the highest subtask, SUM all of them. |
+| FlameGraph | Which code keeps a busy vertex busy. Follow the widest bars down to the bold rows, which are your own code. |
 
 Before raising parallelism, check two limits that flinktop shows:
 
@@ -227,6 +229,6 @@ log directory.
 
 ## What flinktop does not show yet
 
-Metrics of your choice with their history, the job graph as a drawing, and flame graphs still
-need the Web Dashboard or a `curl` against the REST API from the cluster node. The
-[roadmap](ROADMAP.md) tracks when each arrives in flinktop.
+Three read-only parts of the Web Dashboard are missing: the Data Skew view, earlier attempts of
+a subtask, and the result files of the profiler. Actions such as canceling a job or taking a
+savepoint are not possible either. The [roadmap](ROADMAP.md) says what comes next.

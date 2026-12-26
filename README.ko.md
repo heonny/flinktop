@@ -72,6 +72,7 @@ flinktop --lang ko                        # 진단을 한국어로 표시
 | `PageUp` / `PageDown` | 표 아래 패널이나 Diagnosis 절 스크롤, 또는 텍스트 한 페이지 이동 |
 | `g` / `G` | 노드 화면 텍스트의 맨 위 또는 맨 끝으로 이동 |
 | `/`, `n` / `N` | 노드 화면 텍스트 검색. ASCII 영문자는 대소문자를 구분하지 않으며, 다음이나 이전 결과로 이동 |
+| `/`, `m` | vertex 패널에서 Metrics 탭을 이름으로 거르기, FlameGraph 탭의 모드 바꾸기 |
 | `f` | log 따라가기. 갱신 주기마다 다시 읽고 끝에 머무름 |
 | `Esc` / `h` / `←` | 한 단계 뒤로. job 목록에서는 종료 |
 | `r` | 지금 갱신. 몇 초 동안 재사용하던 데이터도 다시 읽음. 노드 화면에서는 열린 탭을 다시 읽음 |
@@ -84,7 +85,13 @@ flinktop --lang ko                        # 진단을 한국어로 표시
 
 vertex 패널에는 `[`와 `]`로 전환하는 탭이 더 있습니다. vertex의 subtask 목록, 같은 subtask를
 TaskManager별로 묶은 목록, subtask별 back pressure와 watermark, user accumulator, 그리고 각
-subtask가 거친 상태의 timeline입니다.
+subtask가 거친 상태의 timeline입니다. 마지막 두 탭은 다음과 같습니다.
+
+- **Metrics:** 자주 보는 지표와, 탭을 연 뒤의 값 변화를 sparkline으로 보여 줍니다. `/`를 누르고 이름
+  일부를 입력하면 다른 지표를 고를 수 있습니다.
+- **FlameGraph:** task thread가 어디에 시간을 쓰는지 텍스트로 보여 주고, 직접 작성한 코드는 굵게
+  표시합니다. `m`으로 전체, on-CPU, off-CPU를 전환합니다. 클러스터에 `rest.flamegraph.enabled: true`가
+  필요하며, Flink는 누군가 볼 때만 thread를 표본 추출합니다.
 
 ![실행 중인 job의 vertex와 선택한 vertex의 패널](docs/img/job-running.png)
 
@@ -95,8 +102,8 @@ subtask가 거친 상태의 timeline입니다.
 
 ![실패한 체크포인트: 끝내 응답하지 않은 operator가 빨갛게 표시된 모습](docs/img/checkpoint.png)
 
-`5`로 여는 Job 절은 job의 실행 설정과 사용자 파라미터를 보여 주고, `[`와 `]`로 user accumulator로
-전환합니다. `db.password`처럼 이름이 비밀 값으로 보이는 파라미터는 Flink가 값을 가려서 보냅니다.
+`5`로 여는 Job 절은 job의 실행 설정과 사용자 파라미터를 보여 주고, `[`와 `]`로 user accumulator와
+job graph로 전환합니다. `db.password`처럼 이름이 비밀 값으로 보이는 파라미터는 Flink가 값을 가려서 보냅니다.
 
 Cluster 화면은 JobManager와 각 TaskManager를 나열하고, slot, CPU 부하, heap과 managed memory
 사용량, 마지막 heartbeat를 보여 줍니다. TaskManager를 선택하면 패널에 주소, 하드웨어, 메모리
@@ -109,8 +116,8 @@ Cluster 화면은 JobManager와 각 TaskManager를 나열하고, slot, CPU 부�
 ![노드 화면에서 본 TaskManager의 log](docs/img/node-log.png)
 
 노드 화면의 Metrics 탭은 heap, metaspace, managed, direct, network 메모리와 garbage collection, CPU,
-thread, 열린 파일 수를 보여 주고 갱신 주기마다 다시 읽습니다. JobManager에는 탭이 두 개 더 있습니다.
-Config는 시작할 때 받은 설정이고, Env는 JVM 버전, 옵션, classpath입니다. 모두 log처럼 `/`로 검색할 수
+thread, 열린 파일 수를 보여 주고 갱신 주기마다 다시 읽습니다. 주요 값은 sparkline으로도 나옵니다. JobManager에는 탭이 두 개 더 있습니다.
+Config는 시작할 때 받은 설정이고, Env는 JVM 버전, 옵션, classpath와 업로드된 jar입니다. 모두 log처럼 `/`로 검색할 수
 있습니다.
 
 ## 진단

@@ -51,6 +51,7 @@ cargo run
 | `src/main.rs` | Arguments, app state, key handling and the refresh thread |
 | `src/api.rs`, `src/api/` | REST client and response types |
 | `src/diagnosis.rs`, `src/diagnosis/` | Rules that turn measurements into findings |
+| `src/history.rs` | Past values behind the sparklines |
 | `src/scan.rs` | Background diagnosis of all jobs for the Jobs view |
 | `src/node.rs`, `src/node/`, `src/viewer.rs` | Logs, thread dumps, configuration and metrics of a node |
 | `src/ui.rs`, `src/ui/` | Drawing; `src/ui/advice/` puts findings into words |

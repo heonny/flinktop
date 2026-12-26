@@ -77,6 +77,7 @@ flinktop --lang ko                        # the diagnosis in Korean
 | `PageUp` / `PageDown` | Scroll the panel under a table, the Diagnosis section, or a page of text |
 | `g` / `G` | Jump to the top or the end of a node's text |
 | `/`, `n` / `N` | Search a node's text, ignoring the case of ASCII letters, then go to the next or previous match |
+| `/`, `m` | In the vertex panel: filter the Metrics tab by name, and change the mode of the FlameGraph tab |
 | `f` | Follow a log: reload it every refresh interval and stay at its end |
 | `Esc` / `h` / `←` | Back one level; quits from the job list |
 | `r` | Refresh now, including data that is otherwise reused for some seconds; in a node view, reload the open tab |
@@ -89,7 +90,13 @@ exception, its stack trace and the tasks that failed with it.
 
 The vertex panel has more tabs, switched with `[` and `]`: the vertex's subtasks, the same
 subtasks grouped by TaskManager, back pressure and watermark per subtask, user
-accumulators, and a timeline of the states each subtask went through.
+accumulators, and a timeline of the states each subtask went through. The last two are:
+
+- **Metrics:** the usual metrics with a sparkline of their values since the tab was opened.
+  `/` chooses others by a part of their name.
+- **FlameGraph:** where the task threads spend their time, as text, with your own code in
+  bold. `m` switches between all, on-CPU and off-CPU samples. The cluster needs
+  `rest.flamegraph.enabled: true`, and it samples the threads only while someone looks.
 
 ![A running job's vertices, with the selected vertex in the panel](docs/img/job-running.png)
 
@@ -101,7 +108,7 @@ configuration, with each value under the option that sets it.
 ![A failed checkpoint: the operators that never acknowledged it are red](docs/img/checkpoint.png)
 
 The Job section, on `5`, shows the job's execution configuration and user parameters, and
-with `[` and `]` its user accumulators. Flink itself hides the values of parameters whose
+with `[` and `]` its user accumulators and the job graph. Flink itself hides the values of parameters whose
 names look like secrets, such as `db.password`.
 
 The Cluster view lists the JobManager, then each TaskManager with its slots, CPU load,
@@ -116,9 +123,9 @@ as it usually does in containers, there are no log files to show; read them with
 ![A TaskManager's log in the node view](docs/img/node-log.png)
 
 A node view also has a Metrics tab, reloaded every refresh interval: heap, metaspace,
-managed, direct and network memory, garbage collection, CPU, threads and open files. The
-JobManager's has two more: Config, the options it was started with, and Env, its JVM version,
-options and classpath. `/` searches them like a log.
+managed, direct and network memory, garbage collection, CPU, threads and open files, with
+sparklines for the most telling ones. The JobManager's has two more: Config, the options it
+was started with, and Env, its JVM version, options, classpath and the uploaded jars. `/` searches them like a log.
 
 ## Diagnosis
 

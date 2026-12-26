@@ -4,6 +4,18 @@ What changed for users in each release. Versions follow
 [Semantic Versioning](https://semver.org/); before 1.0, a minor release may change keys or
 options.
 
+## 0.6.0 - 2026-12-26
+
+### Added
+
+- A Metrics tab for the selected vertex: the usual metrics, or those whose names contain
+  what you type after `/`, with sparklines.
+- A FlameGraph tab for the selected vertex, for clusters with `rest.flamegraph.enabled`.
+- The job graph, on the third page of the Job section.
+- The parallelism the adaptive scheduler may choose, in the job's configuration.
+- Sparklines of memory, garbage collection and CPU in a node's Metrics tab.
+- Uploaded jars in the JobManager's Env tab, and profiler runs under a node's log list.
+
 ## 0.5.0 - 2026-12-26
 
 ### Added

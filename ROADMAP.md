@@ -103,16 +103,25 @@ The Web Dashboard reads a TaskManager's metrics from `/taskmanagers/:id`, which 
 zeros until Flink has collected them; `/taskmanagers/:id/metrics` leaves them out instead, so
 flinktop can say that there are none yet. Flink 2.0.0 has no metric for open files.
 
-## M5: metrics and graph
+## M5: metrics and graph, done in v0.6.0
 
-| Web Dashboard | REST | Notes |
+Checked against Flink 2.0.0, 2.2.1 and 2.3.1, with the optional features on and off.
+
+| Web Dashboard | REST | flinktop |
 |---|---|---|
-| vertex › Metrics: chosen metrics and charts | `/jobs/:jid/vertices/:vid/metrics`, `/jobmanager/metrics`, `/taskmanagers/:id/metrics` | metric picker; history kept in memory for sparklines |
-| Job › Overview: DAG graph | `/jobs/:jid/plan` | an ASCII drawing; the INPUT column covers it until then |
-| vertex › FlameGraph | `/jobs/:jid/vertices/:vid/flamegraph` | off on 2.2.1, see `rest.flamegraph.enabled`; a text icicle |
-| Profiler results list for JM and TM | `/jobmanager/profiler`, `/taskmanagers/:id/profiler` | off on 2.2.1, see `rest.profiling.enabled`; list only |
-| Submit New Job: uploaded jars | `/jars` | read-only list |
-| Job resource requirements | `/jobs/:jid/resource-requirements` | adaptive scheduler only; 500 on 2.2.1 otherwise |
+| vertex › Metrics: chosen metrics and charts | `/jobs/:jid/vertices/:vid/subtasks/metrics` | Metrics tab of the vertex panel: a filter on the names, and sparklines |
+| Job › Overview: DAG graph | `/jobs/:jid` | Graph page of the Job section |
+| vertex › FlameGraph | `/jobs/:jid/vertices/:vid/flamegraph` | FlameGraph tab of the vertex panel; needs `rest.flamegraph.enabled` |
+| Profiler results list for JM and TM | `/jobmanager/profiler`, `/taskmanagers/:id/profiler` | under the log list; needs `rest.profiling.enabled` |
+| Submit New Job: uploaded jars | `/jars` | end of the JobManager's Env tab |
+| Job resource requirements | `/jobs/:jid/resource-requirements` | Configuration page of the Job section |
+
+The history of a metric is kept only while its tab is open, since the REST API knows current
+values alone. Flink answers a request for resource requirements with an error, and logs it on
+the JobManager, unless the job runs on the adaptive scheduler. flinktop therefore asks only
+when the cluster is configured with it and the job has not ended.
+
+Left for later: the Data Skew view, and earlier attempts of a subtask, as noted under M2.
 
 ## Across all milestones
 
