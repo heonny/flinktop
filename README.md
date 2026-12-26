@@ -106,8 +106,8 @@ row in detail: for a vertex, its operator tree and the same fields as the Web Da
 vertex Detail tab; for a checkpoint, its failure message and path, wrapped; for an
 exception, its stack trace and the tasks that failed with it.
 
-The vertex panel has more tabs, switched with `[` and `]`: the vertex's subtasks, the same
-subtasks grouped by TaskManager, back pressure and watermark per subtask, user
+The vertex panel has more tabs, switched with `[` and `]`: the vertex's subtasks, their
+earlier attempts, the subtasks grouped by TaskManager, back pressure and watermark per subtask, user
 accumulators, and a timeline of the states each subtask went through. The last two are:
 
 - **Metrics:** the usual metrics with a sparkline of their values since the tab was opened.
@@ -126,7 +126,8 @@ configuration, with each value under the option that sets it.
 ![A failed checkpoint: the operators that never acknowledged it are red](docs/img/checkpoint.png)
 
 The Job section, on `5`, shows the job's execution configuration and user parameters, and
-with `[` and `]` its user accumulators and the job graph. Flink itself hides the values of parameters whose
+with `[` and `]` its user accumulators, the job graph,
+and Data Skew: how unevenly each vertex's subtasks receive records. Flink itself hides the values of parameters whose
 names look like secrets, such as `db.password`.
 
 The Cluster view lists the JobManager, then each TaskManager with its slots, CPU load,

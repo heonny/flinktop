@@ -53,8 +53,9 @@ holding what the Web Dashboard shows under a vertex. Checked against Flink 2.0.0
 | Accumulators | `/jobs/:jid/vertices/:vid/accumulators`, `.../subtasks/accumulators` | |
 | Timeline | `/jobs/:jid/vertices/:vid/subtasktimes` | a bar per subtask, the vertex part of Job › Timeline |
 
-Left for later: earlier attempts of a subtask, from `.../subtasks/:n/attempts/:a`. The
-panel's rows cannot be selected yet, so there is nowhere to open one from. On 2.3.1 the
+Earlier attempts of a subtask, from `.../subtasks/:n/attempts/:a`, followed later in a tab of
+their own: up to 32, the latest first. Flink 2.0 logs an error when asked for an attempt it no
+longer has, so flinktop asks for each one only once. On 2.3.1 the
 back pressure endpoint answers 500 for a failed vertex whose subtasks never ran; the tab
 shows that error as it is.
 
@@ -121,7 +122,8 @@ values alone. Flink answers a request for resource requirements with an error, a
 the JobManager, unless the job runs on the adaptive scheduler. flinktop therefore asks only
 when the cluster is configured with it and the job has not ended.
 
-Left for later: the Data Skew view, and earlier attempts of a subtask, as noted under M2.
+The Data Skew view, from `skew` among the aggregations of `.../subtasks/metrics`, followed
+later as the last page of the Job section.
 
 ## Across all milestones, done in v0.7.0
 

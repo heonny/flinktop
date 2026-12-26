@@ -99,8 +99,8 @@ flinktop --url https://jobmanager:8081 --ca-cert ca.pem --client-cert me.pem --c
 체크포인트는 실패 메시지와 경로를 줄바꿈해서, exception은 stack trace와 함께 실패한 task들을
 보여 줍니다.
 
-vertex 패널에는 `[`와 `]`로 전환하는 탭이 더 있습니다. vertex의 subtask 목록, 같은 subtask를
-TaskManager별로 묶은 목록, subtask별 back pressure와 watermark, user accumulator, 그리고 각
+vertex 패널에는 `[`와 `]`로 전환하는 탭이 더 있습니다. vertex의 subtask 목록, 재시작 전의
+이전 시도, subtask를 TaskManager별로 묶은 목록, subtask별 back pressure와 watermark, user accumulator, 그리고 각
 subtask가 거친 상태의 timeline입니다. 마지막 두 탭은 다음과 같습니다.
 
 - **Metrics:** 자주 보는 지표와, 탭을 연 뒤의 값 변화를 sparkline으로 보여 줍니다. `/`를 누르고 이름
@@ -118,8 +118,9 @@ subtask가 거친 상태의 timeline입니다. 마지막 두 탭은 다음과 �
 
 ![실패한 체크포인트: 끝내 응답하지 않은 operator가 빨갛게 표시된 모습](docs/img/checkpoint.png)
 
-`5`로 여는 Job 절은 job의 실행 설정과 사용자 파라미터를 보여 주고, `[`와 `]`로 user accumulator와
-job graph로 전환합니다. `db.password`처럼 이름이 비밀 값으로 보이는 파라미터는 Flink가 값을 가려서 보냅니다.
+`5`로 여는 Job 절은 job의 실행 설정과 사용자 파라미터를 보여 주고, `[`와 `]`로 user accumulator,
+job graph, Data Skew로 전환합니다. Data Skew는 vertex마다 subtask가 레코드를 얼마나 고르지 않게 받는지
+보여 줍니다. `db.password`처럼 이름이 비밀 값으로 보이는 파라미터는 Flink가 값을 가려서 보냅니다.
 
 Cluster 화면은 JobManager와 각 TaskManager를 나열하고, slot, CPU 부하, heap과 managed memory
 사용량, 마지막 heartbeat를 보여 줍니다. TaskManager를 선택하면 패널에 주소, 하드웨어, 메모리

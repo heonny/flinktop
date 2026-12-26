@@ -48,7 +48,7 @@ How to find the bottleneck:
 | A vertex with high BUSY and low BP, and the vertices before it show high BP | That vertex is the bottleneck: it works all the time, and everything upstream waits for it. | Raise its parallelism, or make its work cheaper. |
 | High BP all the way back to the source, and the last vertex has high BUSY | The sink is the bottleneck, often an external system such as a database or a Kafka topic. | Check the external system first. Raising sink parallelism helps only if the external system can take more writes. |
 | Every vertex has low BUSY and low BP, but OUT/s of the source is lower than expected | The job is not the limit. The source has nothing more to read, or reads slowly. | Check the source: Kafka partition count and lag, or the upstream producer. More parallelism than source partitions leaves subtasks idle. |
-| BUSY is high but IN/s is small compared with similar vertices | Probably data skew: BUSY shows the worst subtask, so one hot key can keep one subtask at 100% while the rest idle. | Raising parallelism does not help skew. Press `]` until the panel shows **BackPressure**, which lists BUSY per subtask, and fix the key distribution in the job. |
+| BUSY is high but IN/s is small compared with similar vertices | Probably data skew: BUSY shows the worst subtask, so one hot key can keep one subtask at 100% while the rest idle. | Open **Data Skew**, the last page of the job's Job section on `5`: it lists the most uneven vertices first, with the records of the busiest subtask next to the average. Raising parallelism does not help skew. Press `]` until the panel shows **BackPressure**, which lists BUSY per subtask, and fix the key distribution in the job. |
 
 The panel under the vertex table answers the per-subtask questions. `[` and `]` switch
 its tabs for the selected vertex:
@@ -56,6 +56,7 @@ its tabs for the selected vertex:
 | Tab | What it answers |
 |---|---|
 | SubTasks | Which subtask handled how many records and bytes, on which host, and in which attempt. The attempt number is the one in Flink's task names, such as `#0` in `Source (1/2)#0`. |
+| Attempts | Whether subtasks were restarted, when an earlier attempt started, how long it ran and on which host, for the latest 32. Attempts that always end on one host point to that machine. |
 | TaskManagers | Which TaskManager runs how many of the vertex's subtasks, with their traffic summed. The TASKMANAGER column is the id the Cluster view lists, where you open its logs. |
 | BackPressure | Which subtask is hot: back pressured, idle and busy share per subtask, and Flink's level. Flink has no sample for a vertex that is not running. |
 | Watermarks | Whether event time advances. A subtask is marked when it has the lowest watermark, or none while the others have one; it holds back whatever reads from this vertex. A source has no input watermark, so its tab is empty. |
@@ -229,6 +230,7 @@ log directory.
 
 ## What flinktop does not show yet
 
-Three read-only parts of the Web Dashboard are missing: the Data Skew view, earlier attempts of
-a subtask, and the result files of the profiler. Actions such as canceling a job or taking a
-savepoint are not possible either. The [roadmap](ROADMAP.md) says what comes next.
+flinktop covers the read-only views of the Web Dashboard except two: the timeline of a whole
+job, for which each vertex has its own, and the result files of the profiler, which are HTML
+pages. Actions such as canceling a job or taking a savepoint are not
+possible. The [roadmap](ROADMAP.md) says what comes next.

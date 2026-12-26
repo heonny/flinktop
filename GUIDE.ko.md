@@ -45,7 +45,7 @@ job의 **Vertices** 절을 엽니다. 각 행은 job graph의 vertex 하나이�
 | BUSY는 높고 BP는 낮은 vertex가 있고, 그 앞 vertex들의 BP가 높음 | 그 vertex가 병목입니다. 쉬지 않고 일하고 있고, 앞단이 모두 그 vertex를 기다립니다. | 그 vertex의 병렬도를 높이거나 처리 비용을 줄입니다. |
 | source까지 BP가 높고 마지막 vertex의 BUSY가 높음 | sink가 병목입니다. 데이터베이스나 Kafka topic 같은 외부 시스템인 경우가 많습니다. | 외부 시스템부터 확인합니다. 외부 시스템이 쓰기를 더 받을 수 있을 때만 sink 병렬도를 높이는 효과가 있습니다. |
 | 모든 vertex의 BUSY와 BP가 낮은데 source의 OUT/s가 기대보다 낮음 | job이 한계가 아닙니다. source에 읽을 데이터가 없거나 느리게 읽고 있습니다. | source를 확인합니다. Kafka partition 수와 lag, 또는 앞단 producer를 봅니다. source partition보다 병렬도가 크면 남는 subtask는 놀게 됩니다. |
-| BUSY는 높은데 IN/s가 비슷한 vertex들보다 작음 | 데이터 쏠림일 가능성이 큽니다. BUSY는 가장 나쁜 subtask를 보여 주므로, 뜨거운 key 하나가 subtask 하나를 100%로 묶고 나머지는 놀 수 있습니다. | 병렬도를 높여도 쏠림은 풀리지 않습니다. 패널이 **BackPressure**를 보여 줄 때까지 `]`를 눌러 subtask별 BUSY를 확인하고, job에서 key 분포를 고칩니다. |
+| BUSY는 높은데 IN/s가 비슷한 vertex들보다 작음 | 데이터 쏠림일 가능성이 큽니다. BUSY는 가장 나쁜 subtask를 보여 주므로, 뜨거운 key 하나가 subtask 하나를 100%로 묶고 나머지는 놀 수 있습니다. | job에서 `5`를 눌러 Job 절을 열고 마지막 페이지 **Data Skew**를 봅니다. 가장 고르지 않은 vertex부터 나오고, 가장 바쁜 subtask의 레코드 수를 평균과 비교할 수 있습니다. 병렬도를 높여도 쏠림은 풀리지 않습니다. 패널이 **BackPressure**를 보여 줄 때까지 `]`를 눌러 subtask별 BUSY를 확인하고, job에서 key 분포를 고칩니다. |
 
 subtask 단위의 질문은 vertex 표 아래 패널이 답합니다. `[`와 `]`로 선택한 vertex의 탭을
 전환합니다.
@@ -53,6 +53,7 @@ subtask 단위의 질문은 vertex 표 아래 패널이 답합니다. `[`와 `]`
 | 탭 | 답하는 질문 |
 |---|---|
 | SubTasks | 어느 subtask가 레코드와 바이트를 얼마나 처리했고, 어느 host에서 몇 번째 attempt로 도는가. attempt 번호는 `Source (1/2)#0`의 `#0`처럼 Flink task 이름에 나오는 번호입니다. |
+| Attempts | subtask가 재시작했는가. 이전 시도가 언제 시작해 얼마나, 어느 host에서 돌았는지 최근 32개까지 보여 줍니다. 늘 같은 host에서 끝났다면 그 장비를 의심하세요. |
 | TaskManagers | 어느 TaskManager가 이 vertex의 subtask를 몇 개 실행하는가. 트래픽은 합계입니다. TASKMANAGER 열은 Cluster 화면에 나오는 id이고, 거기서 log를 엽니다. |
 | BackPressure | 어느 subtask가 뜨거운가. subtask별 back pressure, idle, busy 비율과 Flink가 매긴 등급입니다. 실행 중이 아닌 vertex는 Flink에 표본이 없습니다. |
 | Watermarks | event time이 전진하는가. watermark가 가장 낮은 subtask, 또는 다른 subtask에는 있는데 아직 받지 못한 subtask에 표시가 붙습니다. 이 subtask가 이 vertex를 읽는 쪽의 event time을 붙잡습니다. source는 입력 watermark가 없어 탭이 비어 있습니다. |
@@ -212,6 +213,5 @@ flinktop에서도 log를 보려면 Flink의 log4j가 log 디렉터리의 파일�
 
 ## flinktop이 아직 보여 주지 않는 것
 
-Web Dashboard의 읽기 전용 화면 중 Data Skew 화면, subtask의 이전 시도, profiler 결과 파일은 아직 볼 수
-없습니다. job 취소나 savepoint 같은 작업도 할 수 없습니다. 다음 계획은 [로드맵](ROADMAP.md)에
-있습니다.
+flinktop은 Web Dashboard의 읽기 전용 화면 중 두 가지를 뺀 나머지를 다룹니다. job 전체의 timeline은 vertex별
+timeline으로 나누어 보여 주고, HTML 페이지인 profiler 결과 파일은 볼 수 없습니다. job 취소나 savepoint 같은 작업은 할 수 없습니다. 다음 계획은 [로드맵](ROADMAP.md)에 있습니다.
