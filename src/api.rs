@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
+use ureq::tls::TlsConfig;
 
 // Fields default so that a field renamed or dropped in another Flink version degrades
 // to an empty cell instead of failing the whole refresh. An explicit `null` still fails.
@@ -552,6 +553,8 @@ pub struct ClusterConfig {
     /// What the JobManager was started with; options left at their default are missing.
     /// `None` when it could not be read.
     pub options: Option<BTreeMap<String, String>>,
+    /// Offset of the cluster's time zone from UTC in milliseconds.
+    pub utc_offset: Option<i64>,
     /// Without load. Their memory layout is what Flink made of the options. Empty when
     /// they could not be read.
     pub taskmanagers: Vec<TaskManager>,
@@ -579,8 +582,16 @@ impl ClusterConfig {
                     .collect(),
             ),
             taskmanagers: Vec::new(),
+            utc_offset: None,
         }
     }
+}
+
+/// What Flink tells the Web Dashboard about itself.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "kebab-case", default)]
+struct DashboardConfig {
+    timezone_offset: Option<i64>,
 }
 
 fn set_options(entries: Vec<ConfigEntry>) -> BTreeMap<String, String> {
@@ -702,9 +713,12 @@ pub struct Client {
 }
 
 impl Client {
-    pub fn new(base_url: &str, timeout: Duration) -> Self {
+    pub fn new(base_url: &str, timeout: Duration, tls: TlsConfig) -> Self {
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(timeout))
+            .tls_config(tls)
+            // Otherwise a redirect could lead on without encryption.
+            .https_only(base_url.to_ascii_lowercase().starts_with("https://"))
             .build()
             .into();
         Self {
@@ -714,7 +728,7 @@ impl Client {
     }
 
     pub fn snapshot(&self, focus: &Focus, cache: &mut JobCache) -> anyhow::Result<Snapshot> {
-        let cluster = self.get("/overview")?;
+        let cluster = self.get("/overview").map_err(explain_certificate)?;
         let mut jobs = self.get::<JobsOverview>("/jobs/overview")?.jobs;
         sort_jobs(&mut jobs);
         let watched = match focus {
@@ -755,6 +769,10 @@ impl Client {
         ClusterConfig {
             options: options.map(set_options),
             taskmanagers: taskmanagers.map(|t| t.taskmanagers).unwrap_or_default(),
+            utc_offset: self
+                .get::<DashboardConfig>("/config")
+                .ok()
+                .and_then(|config| config.timezone_offset),
         }
     }
 
@@ -908,6 +926,17 @@ impl Client {
     }
 }
 
+/// Usually the cluster has a certificate of its own, which no public authority signed.
+fn explain_certificate(error: anyhow::Error) -> anyhow::Error {
+    if format!("{error:#}").contains("UnknownIssuer") {
+        error.context(
+            "The certificate is not signed by a trusted authority; --ca-cert sets which to trust",
+        )
+    } else {
+        error
+    }
+}
+
 fn is_not_found(error: &anyhow::Error) -> bool {
     matches!(
         error.downcast_ref::<ureq::Error>(),
@@ -1057,7 +1086,21 @@ pub(crate) mod tests {
                 .unwrap();
             }
         });
-        Client::new(&url, Duration::from_secs(5))
+        Client::new(&url, Duration::from_secs(5), TlsConfig::default())
+    }
+
+    #[test]
+    fn an_https_address_is_never_asked_in_clear_text() {
+        let get = |url: &str| {
+            let tls = TlsConfig::default();
+            let client = Client::new(url, Duration::from_secs(1), tls);
+            // As a redirect would, this asks for a clear text address.
+            let error = client.agent.get("http://127.0.0.1:1/").call().unwrap_err();
+            error.to_string()
+        };
+
+        assert!(get("HTTPS://jobmanager:8081").contains("https"));
+        assert!(!get("http://jobmanager:8081").contains("https"));
     }
 
     #[test]

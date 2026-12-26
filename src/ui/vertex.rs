@@ -6,6 +6,7 @@ use ratatui::style::Stylize;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 
+use super::clock::Clock;
 use super::flamegraph;
 use super::metrics::{self, Filter};
 use super::{
@@ -22,7 +23,7 @@ fn content_rows(detail: &JobDetail, vertex: &Vertex) -> u16 {
     let rows = detail
         .operator_tree(vertex)
         .len()
-        .max(lifecycle_fields(detail, vertex).len())
+        .max(lifecycle_fields(detail, vertex, (Clock::default(), 0)).len())
         .max(traffic_fields(vertex).len());
     u16::try_from(rows).unwrap_or(u16::MAX)
 }
@@ -34,6 +35,7 @@ pub struct PanelView<'a> {
     pub filter: Filter<'a>,
     pub history: &'a MetricHistory,
     pub flame_mode: FlameMode,
+    pub clock: Clock,
 }
 
 /// The panel under the vertex table: the selected vertex in the tab chosen with `[` and
@@ -60,7 +62,7 @@ pub fn render_panel(
     let block = Block::bordered().title(title);
     let wanted = match view.tab {
         VertexTab::Detail => {
-            render_detail(frame, area, block, detail, vertex, scroll);
+            render_detail(frame, area, block, (detail, vertex, view.clock), scroll);
             return;
         }
         VertexTab::Metrics => PanelTab::Metrics(view.filter.applied.to_owned()),
@@ -122,8 +124,7 @@ fn render_detail(
     frame: &mut Frame,
     area: Rect,
     mut block: Block,
-    detail: &JobDetail,
-    vertex: &Vertex,
+    (detail, vertex, clock): (&JobDetail, &Vertex, Clock),
     scroll: &mut u16,
 ) {
     let rows = content_rows(detail, vertex);
@@ -144,7 +145,7 @@ fn render_detail(
     let offset = (*scroll, 0);
     frame.render_widget(Paragraph::new(tree).scroll(offset), tree_area);
     frame.render_widget(
-        Paragraph::new(lifecycle_fields(detail, vertex)).scroll(offset),
+        Paragraph::new(lifecycle_fields(detail, vertex, (clock, left.width.into()))).scroll(offset),
         left,
     );
     frame.render_widget(Paragraph::new(traffic_fields(vertex)).scroll(offset), right);
@@ -178,13 +179,29 @@ pub fn tasks_text(counts: &BTreeMap<String, u32>) -> String {
     states.join(", ")
 }
 
+const FIELD_LABEL: usize = 18;
+
 fn field<'a>(label: &'a str, value: impl Into<Span<'a>>) -> Line<'a> {
     Line::from(vec![format!("{label:<18}").fg(MUTED), value.into()])
 }
 
-fn lifecycle_fields<'a>(detail: &'a JobDetail, vertex: &'a Vertex) -> Vec<Line<'a>> {
+fn lifecycle_fields<'a>(
+    detail: &'a JobDetail,
+    vertex: &'a Vertex,
+    (clock, width): (Clock, usize),
+) -> Vec<Line<'a>> {
+    // A date cut in the middle would be worse than none.
+    let time = |at| {
+        let ago = format_ago(at);
+        let date = clock.after_comma(at);
+        if FIELD_LABEL + ago.len() + date.len() <= width {
+            ago + &date
+        } else {
+            ago
+        }
+    };
     let end = if vertex.end_time > 0 {
-        format_ago(vertex.end_time)
+        time(vertex.end_time)
     } else {
         "-".to_owned()
     };
@@ -195,7 +212,7 @@ fn lifecycle_fields<'a>(detail: &'a JobDetail, vertex: &'a Vertex) -> Vec<Line<'
         ),
         field("Parallelism", vertex.parallelism.to_string()),
         field("Max Parallelism", vertex.max_parallelism.to_string()),
-        field("Start Time", format_ago(vertex.start_time)),
+        field("Start Time", time(vertex.start_time)),
         field("End Time", end),
         field("Duration", format_duration(vertex.duration)),
         field("Inputs", inputs_text(detail, vertex)),

@@ -1,6 +1,7 @@
 mod advice;
 mod checkpoint_detail;
 mod checkpoints;
+mod clock;
 mod cluster;
 mod diagnosis;
 mod drilldown;
@@ -29,6 +30,7 @@ use crate::diagnosis::{BACKPRESSURE_HIGH, BACKPRESSURE_LOW, BUSY_HIGH, Diagnosis
 use crate::node::NodeBody;
 use crate::{App, CheckpointTab, Lang, View, watched_for};
 use advice::Current;
+use clock::Clock;
 use unicode_width::UnicodeWidthChar;
 
 /// Secondary text such as labels, ids and key hints. ANSI "bright black" comes from the
@@ -47,7 +49,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 
     frame.render_widget(header_line(app), header);
     if let View::Node(view) = &mut app.view {
-        node::render(frame, body, view);
+        let config = app.snapshot.as_ref().and_then(loaded_config);
+        node::render(frame, body, view, Clock::of(config));
         frame.render_widget(status_line(app), status);
         return;
     }
@@ -105,6 +108,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                         },
                         history: &app.metric_history,
                         flame_mode: app.flame_mode,
+                        clock: Clock::of(loaded_config(snapshot)),
                     },
                     app.checkpoint_tab,
                 ),
@@ -214,7 +218,7 @@ fn render_job_detail(
                 frame,
                 content,
                 checkpoints,
-                checkpoint_tab,
+                (checkpoint_tab, Clock::of(config)),
                 selection,
                 panel_scroll,
             ),
@@ -228,7 +232,7 @@ fn render_job_detail(
             Some(Ok(checkpoint)) => checkpoint_detail::render(
                 frame,
                 content,
-                (checkpoint, detail),
+                (checkpoint, detail, Clock::of(config)),
                 loaded.panel.as_ref(),
                 selection,
                 panel_scroll,
@@ -241,7 +245,9 @@ fn render_job_detail(
         },
         JobSection::Exceptions => match &loaded.exceptions {
             Some(Ok(exceptions)) => {
-                exceptions::render(frame, content, &exceptions.history, selection, panel_scroll)
+                let clock = Clock::of(config);
+                let history = &exceptions.history;
+                exceptions::render(frame, content, (history, clock), selection, panel_scroll)
             }
             Some(Err(error)) => frame.render_widget(
                 message(format!("Could not load exceptions: {error}").red()),

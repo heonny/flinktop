@@ -248,6 +248,16 @@ pub struct SubtaskTime {
     pub timestamps: BTreeMap<String, i64>,
 }
 
+/// Seen on 2.3.1 for a failed vertex whose subtasks never ran.
+fn explain_no_sample(error: anyhow::Error) -> anyhow::Error {
+    match error.downcast_ref::<ureq::Error>() {
+        Some(ureq::Error::StatusCode(500)) => anyhow::anyhow!(
+            "Flink answered HTTP 500, as it does for a vertex whose subtasks never ran"
+        ),
+        _ => error,
+    }
+}
+
 impl Client {
     /// `None` for the Detail tab, which the job detail already covers.
     pub(super) fn vertex_panel(
@@ -284,6 +294,7 @@ impl Client {
                 .map(|v| PanelData::TaskManagers(v.taskmanagers)),
             VertexTab::BackPressure => self
                 .get(&format!("{vertex}/backpressure"))
+                .map_err(explain_no_sample)
                 .map(PanelData::BackPressure),
             VertexTab::Watermarks => self
                 .get(&format!("{vertex}/watermarks"))

@@ -5,6 +5,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Row, Table, TableState, Tabs};
 use unicode_width::UnicodeWidthStr;
 
+use super::clock::Clock;
 use super::{MUTED, column_widths, ellipsize, fitted_row, format_ago, format_bytes, message};
 use crate::api::{LogFile, NodeTab, Profile};
 use crate::node::{NodeBody, NodeView};
@@ -27,7 +28,7 @@ fn tab_title(tab: &NodeTab) -> &'static str {
     }
 }
 
-pub fn render(frame: &mut Frame, area: Rect, view: &mut NodeView) {
+pub fn render(frame: &mut Frame, area: Rect, view: &mut NodeView, clock: Clock) {
     let [tabs, content] =
         Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
     let titles: Vec<String> = (1..)
@@ -75,7 +76,13 @@ pub fn render(frame: &mut Frame, area: Rect, view: &mut NodeView) {
             };
             let [files_area, profiles_area] =
                 Layout::vertical([Constraint::Fill(1), Constraint::Length(height)]).areas(content);
-            render_files(frame, files_area, files, &mut view.files);
+            let is_profiling = profiles.is_some();
+            render_files(
+                frame,
+                files_area,
+                (files, is_profiling, clock),
+                &mut view.files,
+            );
             if let Some(profiles) = profiles.as_deref().filter(|p| !p.is_empty()) {
                 render_profiles(frame, profiles_area, profiles);
             }
@@ -94,7 +101,12 @@ pub fn render(frame: &mut Frame, area: Rect, view: &mut NodeView) {
     }
 }
 
-fn render_files(frame: &mut Frame, area: Rect, files: &[LogFile], selection: &mut TableState) {
+fn render_files(
+    frame: &mut Frame,
+    area: Rect,
+    (files, is_profiling, clock): (&[LogFile], bool, Clock),
+    selection: &mut TableState,
+) {
     if files.is_empty() {
         frame.render_widget(
             message(
@@ -111,20 +123,27 @@ fn render_files(frame: &mut Frame, area: Rect, files: &[LogFile], selection: &mu
         Constraint::Fill(1),
         Constraint::Length(10),
         Constraint::Length(12),
+        Constraint::Length(if clock.is_known() { 19 } else { 0 }),
     ];
     let columns = column_widths(area, &widths);
     let rows = files.iter().map(|file| {
         let size = i64::try_from(file.size).unwrap_or(i64::MAX);
-        let cells: [Span; 3] = [
+        let cells: [Span; 4] = [
             file.name.as_str().into(),
             format_bytes(size).into(),
             format_ago(file.mtime).into(),
+            clock.date(file.mtime).unwrap_or_default().into(),
         ];
         fitted_row(cells, &columns)
     });
+    let mut block = Block::bordered().title(format!(" Log files ({}) ", files.len()));
+    if !is_profiling {
+        let note = " no profiler runs available, see rest.profiling.enabled ";
+        block = block.title_bottom(note.fg(MUTED));
+    }
     let table = Table::new(rows, widths)
-        .header(Row::new(["NAME", "SIZE", "MODIFIED"]).bold())
-        .block(Block::bordered().title(format!(" Log files ({}) ", files.len())))
+        .header(Row::new(["NAME", "SIZE", "MODIFIED", ""]).bold())
+        .block(block)
         .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED));
     frame.render_stateful_widget(table, area, selection);
 }

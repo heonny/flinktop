@@ -3,6 +3,7 @@ mod diagnosis;
 mod history;
 mod node;
 mod scan;
+mod tls;
 mod ui;
 mod viewer;
 
@@ -39,6 +40,9 @@ struct Args {
     /// Language of the diagnosis; everything else stays in English
     #[arg(long, value_enum, default_value_t = Lang::En)]
     lang: Lang,
+
+    #[command(flatten)]
+    tls: tls::TlsArgs,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -584,14 +588,20 @@ fn follow_selection<T>(
 fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let interval = Duration::from_secs(args.interval);
-    let client = Client::new(&args.url, interval.max(Duration::from_secs(5)));
+    let tls = args.tls.config()?;
+    let new_client = |timeout| Client::new(&args.url, timeout, tls.clone());
+    let client = new_client(interval.max(Duration::from_secs(5)));
     let (results, commands) = spawn_poller(client, interval);
-    let scan_client = Client::new(&args.url, interval.max(Duration::from_secs(5)));
+    let scan_client = new_client(interval.max(Duration::from_secs(5)));
     let (scans, scan_targets) = scan::spawn_scanner(scan_client, interval);
-    let (fetched, fetches) = node::spawn_fetcher(Client::new(&args.url, NODE_FETCH_TIMEOUT));
+    let (fetched, fetches) = node::spawn_fetcher(new_client(NODE_FETCH_TIMEOUT));
 
     let mut app = App {
-        url: args.url,
+        url: if args.tls.insecure {
+            format!("(certificate not checked) {}", args.url)
+        } else {
+            args.url
+        },
         view: View::Jobs,
         snapshot: None,
         last_error: None,

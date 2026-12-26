@@ -7,6 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Row, Table, TableState};
 
 use super::checkpoints::status_style;
+use super::clock::Clock;
 use super::{
     column_widths, drilldown, ellipsize, fitted_row, format_ago, format_bytes, format_millis,
 };
@@ -15,7 +16,7 @@ use crate::api::{CheckpointEntry, CheckpointOperator, JobDetail, LoadedPanel, Pa
 pub fn render(
     frame: &mut Frame,
     area: Rect,
-    (checkpoint, detail): (&CheckpointEntry, &JobDetail),
+    (checkpoint, detail, clock): (&CheckpointEntry, &JobDetail, Clock),
     panel: Option<&LoadedPanel>,
     selection: &mut TableState,
     scroll: &mut u16,
@@ -26,7 +27,11 @@ pub fn render(
         Constraint::Fill(1),
     ])
     .areas(area);
-    let block = Block::bordered().title(format!(" Checkpoint #{} ", checkpoint.id));
+    let block = Block::bordered().title(format!(
+        " Checkpoint #{}{} ",
+        checkpoint.id,
+        clock.after_comma(checkpoint.trigger_timestamp)
+    ));
     let lines = summary_lines(checkpoint, block.inner(summary).width.into());
     frame.render_widget(Paragraph::new(lines).block(block), summary);
 

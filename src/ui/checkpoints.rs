@@ -4,6 +4,7 @@ use ratatui::style::{Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Row, Table, TableState, Wrap};
 
+use super::clock::Clock;
 use super::fields::{self, Group};
 use super::{
     MUTED, column_widths, fitted_row, format_ago, format_bytes, format_millis, message, panel_tabs,
@@ -15,7 +16,7 @@ pub fn render(
     frame: &mut Frame,
     area: Rect,
     checkpoints: &Checkpoints,
-    tab: CheckpointTab,
+    (tab, clock): (CheckpointTab, Clock),
     selection: &mut TableState,
     scroll: &mut u16,
 ) {
@@ -28,7 +29,7 @@ pub fn render(
     frame.render_widget(summary_paragraph(checkpoints), summary);
     match tab {
         CheckpointTab::History => {
-            render_history(frame, rest, &checkpoints.stats.history, selection);
+            render_history(frame, rest, &checkpoints.stats.history, clock, selection);
         }
         CheckpointTab::Configuration => {
             let fields = configuration(&checkpoints.config)
@@ -48,6 +49,7 @@ fn render_history(
     frame: &mut Frame,
     area: Rect,
     history: &[CheckpointEntry],
+    clock: Clock,
     selection: &mut TableState,
 ) {
     let [table_area, panel] =
@@ -55,7 +57,7 @@ fn render_history(
     let table = history_table(history, table_area);
     frame.render_stateful_widget(table, table_area, selection);
     let selected = selection.selected().and_then(|row| history.get(row));
-    frame.render_widget(entry_panel(selected), panel);
+    frame.render_widget(entry_panel(selected, clock), panel);
 }
 
 fn tab_bar(selected: CheckpointTab) -> Line<'static> {
@@ -252,7 +254,7 @@ fn history_table(history: &[CheckpointEntry], area: Rect) -> Table<'_> {
         .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED))
 }
 
-fn entry_panel(entry: Option<&CheckpointEntry>) -> Paragraph<'_> {
+fn entry_panel(entry: Option<&CheckpointEntry>, clock: Clock) -> Paragraph<'_> {
     let Some(entry) = entry else {
         return message("");
     };
@@ -272,7 +274,11 @@ fn entry_panel(entry: Option<&CheckpointEntry>) -> Paragraph<'_> {
     }
     Paragraph::new(lines)
         .wrap(Wrap { trim: true })
-        .block(Block::bordered().title(format!(" Checkpoint #{} ", entry.id)))
+        .block(Block::bordered().title(format!(
+            " Checkpoint #{}{} ",
+            entry.id,
+            clock.after_comma(entry.trigger_timestamp)
+        )))
 }
 
 pub fn status_style(status: &str) -> Style {

@@ -5,13 +5,14 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Row, Table, TableState};
 use unicode_width::UnicodeWidthChar;
 
+use super::clock::Clock;
 use super::{clamp_scroll, column_widths, fitted_row, format_ago, message};
 use crate::api::{ExceptionEntry, ExceptionHistory};
 
 pub fn render(
     frame: &mut Frame,
     area: Rect,
-    history: &ExceptionHistory,
+    (history, clock): (&ExceptionHistory, Clock),
     selection: &mut TableState,
     scroll: &mut u16,
 ) {
@@ -27,7 +28,7 @@ pub fn render(
     let selected = selection
         .selected()
         .and_then(|row| history.entries.get(row).map(|entry| (row, entry)));
-    render_panel(frame, panel, selected, scroll);
+    render_panel(frame, panel, selected, clock, scroll);
 }
 
 fn entries_table(history: &ExceptionHistory, area: Rect) -> Table<'_> {
@@ -85,6 +86,7 @@ fn render_panel(
     frame: &mut Frame,
     area: Rect,
     selected: Option<(usize, &ExceptionEntry)>,
+    clock: Clock,
     scroll: &mut u16,
 ) {
     let Some((row, entry)) = selected else {
@@ -126,14 +128,18 @@ fn render_panel(
     }
 
     let rows = u16::try_from(lines.len()).unwrap_or(u16::MAX);
-    let mut title = format!(" #{} {} ", row + 1, entry.exception_name);
+    let title = format!(
+        " #{} {}{} ",
+        row + 1,
+        entry.exception_name,
+        clock.after_comma(entry.timestamp)
+    );
+    let mut block = Block::bordered().title(title);
     if let Some(range) = clamp_scroll(scroll, rows, area.height.saturating_sub(2)) {
-        title.push_str(&range);
+        block = block.title_bottom(Line::from(format!(" {range}")).right_aligned());
     }
     frame.render_widget(
-        Paragraph::new(lines)
-            .scroll((*scroll, 0))
-            .block(Block::bordered().title(title)),
+        Paragraph::new(lines).scroll((*scroll, 0)).block(block),
         area,
     );
 }
