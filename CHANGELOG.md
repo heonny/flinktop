@@ -4,6 +4,19 @@ What changed for users in each release. Versions follow
 [Semantic Versioning](https://semver.org/); before 1.0, a minor release may change keys or
 options.
 
+## 0.5.0 - 2026-12-26
+
+### Added
+
+- A Metrics tab for every node: memory, garbage collection, CPU, threads and open files,
+  reloaded every refresh interval.
+- Config and Env tabs for the JobManager: its options, and its JVM version, options and
+  classpath, all searchable.
+
+### Changed
+
+- The tabs of a node move closer together when the terminal is too narrow for them.
+
 ## 0.4.0 - 2026-12-26
 
 ### Added

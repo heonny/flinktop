@@ -72,11 +72,11 @@ flinktop --lang ko                        # the diagnosis in Korean
 | `j` / `↓`, `k` / `↑` | Move selection |
 | `Enter` / `l` / `→` | Open the selected job, checkpoint, node or log file |
 | `Tab` | Switch between the Jobs and Cluster views, a job's sections, or a node's tabs |
-| `1` to `5` | Jump to a job's section or a node's tab by number |
+| `1` to `7` | Jump to a job's section or a node's tab by number |
 | `[` / `]` | Switch the tab of the panel under the vertex table, or the page of the Checkpoints and Job sections |
 | `PageUp` / `PageDown` | Scroll the panel under a table, the Diagnosis section, or a page of text |
-| `g` / `G` | Jump to the top or the end of a log or thread dump |
-| `/`, `n` / `N` | Search a log or thread dump, ignoring the case of ASCII letters, then go to the next or previous match |
+| `g` / `G` | Jump to the top or the end of a node's text |
+| `/`, `n` / `N` | Search a node's text, ignoring the case of ASCII letters, then go to the next or previous match |
 | `f` | Follow a log: reload it every refresh interval and stay at its end |
 | `Esc` / `h` / `←` | Back one level; quits from the job list |
 | `r` | Refresh now, including data that is otherwise reused for some seconds; in a node view, reload the open tab |
@@ -114,6 +114,11 @@ as it usually does in containers, there are no log files to show; read them with
 ![Cluster view with the JobManager and two TaskManagers](docs/img/cluster.png)
 
 ![A TaskManager's log in the node view](docs/img/node-log.png)
+
+A node view also has a Metrics tab, reloaded every refresh interval: heap, metaspace,
+managed, direct and network memory, garbage collection, CPU, threads and open files. The
+JobManager's has two more: Config, the options it was started with, and Env, its JVM version,
+options and classpath. `/` searches them like a log.
 
 ## Diagnosis
 

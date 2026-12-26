@@ -67,11 +67,11 @@ flinktop --lang ko                        # 진단을 한국어로 표시
 | `j` / `↓`, `k` / `↑` | 선택 이동 |
 | `Enter` / `l` / `→` | 선택한 job, 체크포인트, 노드, log 파일 열기 |
 | `Tab` | Jobs와 Cluster 화면, job의 절, 노드의 탭 사이 전환 |
-| `1`부터 `5` | 번호로 job의 절이나 노드의 탭으로 바로 이동 |
+| `1`부터 `7` | 번호로 job의 절이나 노드의 탭으로 바로 이동 |
 | `[` / `]` | vertex 표 아래 패널의 탭 전환, 또는 Checkpoints와 Job 절의 페이지 전환 |
 | `PageUp` / `PageDown` | 표 아래 패널이나 Diagnosis 절 스크롤, 또는 텍스트 한 페이지 이동 |
-| `g` / `G` | log나 thread dump의 맨 위 또는 맨 끝으로 이동 |
-| `/`, `n` / `N` | log나 thread dump 검색. ASCII 영문자는 대소문자를 구분하지 않으며, 다음이나 이전 결과로 이동 |
+| `g` / `G` | 노드 화면 텍스트의 맨 위 또는 맨 끝으로 이동 |
+| `/`, `n` / `N` | 노드 화면 텍스트 검색. ASCII 영문자는 대소문자를 구분하지 않으며, 다음이나 이전 결과로 이동 |
 | `f` | log 따라가기. 갱신 주기마다 다시 읽고 끝에 머무름 |
 | `Esc` / `h` / `←` | 한 단계 뒤로. job 목록에서는 종료 |
 | `r` | 지금 갱신. 몇 초 동안 재사용하던 데이터도 다시 읽음. 노드 화면에서는 열린 탭을 다시 읽음 |
@@ -107,6 +107,11 @@ Cluster 화면은 JobManager와 각 TaskManager를 나열하고, slot, CPU 부�
 ![JobManager와 TaskManager 두 대가 있는 Cluster 화면](docs/img/cluster.png)
 
 ![노드 화면에서 본 TaskManager의 log](docs/img/node-log.png)
+
+노드 화면의 Metrics 탭은 heap, metaspace, managed, direct, network 메모리와 garbage collection, CPU,
+thread, 열린 파일 수를 보여 주고 갱신 주기마다 다시 읽습니다. JobManager에는 탭이 두 개 더 있습니다.
+Config는 시작할 때 받은 설정이고, Env는 JVM 버전, 옵션, classpath입니다. 모두 log처럼 `/`로 검색할 수
+있습니다.
 
 ## 진단
 

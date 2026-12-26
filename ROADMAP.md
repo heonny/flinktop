@@ -88,16 +88,20 @@ Checked against Flink 2.0.0, 2.2.1 and 2.3.1.
 | Job › Configuration | `/jobs/:jid/config` | done: Job section |
 | Job › Accumulators | `/jobs/:jid/accumulators` | done: `[` and `]` in the Job section |
 
-## M4: JobManager and TaskManager configuration and metrics
+## M4: JobManager and TaskManager configuration and metrics, done in v0.5.0
 
-Each becomes another tab of the node view.
+Tabs of the node view, all searchable text. Checked against Flink 2.0.0, 2.2.1 and 2.3.1.
 
-| Web Dashboard | REST | Notes |
+| Web Dashboard | REST | flinktop |
 |---|---|---|
-| Job Manager › Configuration | `/jobmanager/config` | searchable key/value list |
-| Job Manager › Environment | `/jobmanager/environment` | JVM version, options, classpath |
-| Job Manager › Metrics | `/jobmanager/metrics` | heap, non-heap, direct, GC, CPU |
-| Task Manager › Metrics | `/taskmanagers/:id` | heap, non-heap, direct, mapped, network, GC |
+| Job Manager › Configuration | `/jobmanager/config` | Config tab |
+| Job Manager › Environment | `/jobmanager/environment` | Env tab |
+| Job Manager › Metrics | `/jobmanager/metrics` | Metrics tab |
+| Task Manager › Metrics | `/taskmanagers/:id/metrics` | Metrics tab |
+
+The Web Dashboard reads a TaskManager's metrics from `/taskmanagers/:id`, which answers with
+zeros until Flink has collected them; `/taskmanagers/:id/metrics` leaves them out instead, so
+flinktop can say that there are none yet. Flink 2.0.0 has no metric for open files.
 
 ## M5: metrics and graph
 

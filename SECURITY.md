@@ -16,5 +16,7 @@ to reproduce it.
 - It sends only HTTP GET requests, to the address given with `--url`. It writes no files.
 - It supports neither HTTPS nor authentication, so whatever it reads, such as logs, crosses
   the network in clear text. Prefer running it on a cluster node, or through an SSH tunnel.
+- Flink hides the values of options whose names look like secrets, but not of the same names
+  inside JVM options, such as `-Dmy.password=...` in the Env and Config tabs.
 - Logs, stack traces and job names may contain sensitive data. Check screenshots and pasted
   output before you share them.

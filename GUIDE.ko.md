@@ -155,6 +155,10 @@ restart strategy는 실패한 job을 얼마나 자주, 얼마나 빨리 재시�
 | TaskManager가 사라졌다가 새 id로 돌아오고, log에 Java OOM이 없음 | 운영체제나 container runtime이 메모리 한도를 넘었다는 이유로 프로세스를 죽였습니다. 대개 heap 밖의 native memory 때문입니다. | `taskmanager.memory.jvm-overhead.fraction`이나 `taskmanager.memory.jvm-overhead.max`를 늘리거나, container 메모리를 늘리고 `taskmanager.memory.process.size`도 맞춰 늘립니다. |
 | 한 TaskManager만 CPU가 100%에 가깝고 나머지는 한가함 | 가장 바쁜 subtask가 그 slot에서 돌거나, 쏠린 데이터가 그쪽으로 갑니다. | Vertices 절과 비교하고, 위의 데이터 쏠림 행을 참고합니다. |
 
+노드에서 `Enter`를 누르고 **Metrics** 탭을 열면 자세한 수치를 볼 수 있습니다. Garbage collection의
+LOAD는 전체 시간 중 garbage collection에 쓴 비율입니다. heap이 가득 찬 채로 LOAD가 몇 퍼센트를 넘으면
+job이 느려집니다. Direct와 Network 메모리는 heap 밖에서 어느 부분이 커지는지 구분할 때 봅니다.
+
 TaskManager를 선택하면 아래 패널에 Flink가 메모리를 어떻게 나눴는지 나옵니다. framework와
 task heap, off-heap, network, managed, metaspace, overhead입니다. `taskmanager.memory.process.size`를
 바꾼 뒤 각 영역이 실제로 얼마나 받았는지 여기서 확인하세요.
@@ -206,10 +210,6 @@ flinktop에서도 log를 보려면 Flink의 log4j가 log 디렉터리의 파일�
 
 ## flinktop이 아직 보여 주지 않는 것
 
-일부는 아직 Web Dashboard를 보거나, 클러스터 노드에서 REST API를 `curl`로 호출해야 합니다.
-각 항목이 언제 flinktop에 들어올지는 [로드맵](ROADMAP.md)에서 관리합니다.
-
-| 질문 | 지금 볼 곳 |
-|---|---|
-| garbage collection 횟수와 시간 | `/taskmanagers/<id>` |
-| 클러스터 설정 전체. Diagnosis는 추천하는 설정만 보여 줍니다 | `/jobmanager/config` |
+원하는 지표를 골라 추이를 보는 기능, job graph 그림, flame graph는 아직 Web Dashboard를 보거나 클러스터
+노드에서 REST API를 `curl`로 호출해야 합니다. 각 항목이 언제 flinktop에 들어올지는
+[로드맵](ROADMAP.md)에서 관리합니다.

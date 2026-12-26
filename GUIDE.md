@@ -163,6 +163,11 @@ Open the **Cluster** view.
 | The TaskManager disappears and comes back with a new id, with no Java OOM in its log | The operating system or container runtime killed the process for using more memory than its limit, usually native memory outside the heap. | Raise `taskmanager.memory.jvm-overhead.fraction` or `taskmanager.memory.jvm-overhead.max`, or give the container more memory and raise `taskmanager.memory.process.size` to match. |
 | CPU near 100% on one TaskManager while others idle | Its slots run the busiest subtasks, or skewed data lands there. | Compare with the Vertices section and see the skew row above. |
 
+Press `Enter` on a node and open its **Metrics** tab for the figures behind this. LOAD under
+Garbage collection is the share of time spent collecting: a heap that stays full together
+with a LOAD above a few percent slows the job down. Direct and Network memory help to tell
+which part outside the heap is growing.
+
 The panel under a TaskManager shows how Flink split its memory: framework and task heap,
 off-heap, network, managed, metaspace and overhead. Use it to check what a change to
 `taskmanager.memory.process.size` actually gave each part.
@@ -222,10 +227,6 @@ log directory.
 
 ## What flinktop does not show yet
 
-Some answers still need the Web Dashboard or a `curl` against the REST API from the
-cluster node. The [roadmap](ROADMAP.md) tracks when each arrives in flinktop.
-
-| Question | Where to look today |
-|---|---|
-| Garbage collection counts and times | `/taskmanagers/<id>` |
-| The cluster's whole configuration; Diagnosis shows only the settings it suggests | `/jobmanager/config` |
+Metrics of your choice with their history, the job graph as a drawing, and flame graphs still
+need the Web Dashboard or a `curl` against the REST API from the cluster node. The
+[roadmap](ROADMAP.md) tracks when each arrives in flinktop.
