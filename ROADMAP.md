@@ -114,7 +114,7 @@ Each becomes another tab of the node view.
   next to the relative ones.
 - HTTPS for clusters with `rest.ssl.enabled`, through rustls so the musl binary stays static.
 - A clear message for every feature a cluster has disabled, instead of an error.
-- CI that runs the tests and a smoke run against Flink 2.0, 2.1, 2.2 and 2.3.
+- A smoke run in CI against Flink 2.0, 2.1, 2.2 and 2.3.
 
 ## After the read-only views
 

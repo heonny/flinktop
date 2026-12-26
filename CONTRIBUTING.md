@@ -31,6 +31,9 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
+CI runs the same commands on every pull request, with the tests on Linux, macOS and Windows,
+and a build with Rust 1.88.
+
 To try a change against a real cluster, start one with Docker:
 
 ```bash
