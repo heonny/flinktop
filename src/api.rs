@@ -6,11 +6,12 @@ pub use vertex::{LoadedPanel, PanelData, PanelWatch, SubtaskTimes, SubtaskWaterm
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer};
 
 // Fields default so that a field renamed or dropped in another Flink version degrades
 // to an empty cell instead of failing the whole refresh. An explicit `null` still fails.
@@ -58,6 +59,8 @@ pub struct JobDetail {
     pub name: String,
     pub state: String,
     pub duration: i64,
+    /// The JobManager's clock when it answered.
+    pub now: i64,
     /// Topological order, sources first: Flink's JobDetailsHandler walks
     /// `getVerticesTopologically()` when building this list.
     pub vertices: Vec<Vertex>,
@@ -163,19 +166,42 @@ pub struct PlanInput {
 #[derive(Debug, Default, PartialEq)]
 pub struct VertexLoad {
     pub busy_ratio: Option<f64>,
+    /// Tells one hot subtask from a vertex whose subtasks are all busy.
+    pub average_busy_ratio: Option<f64>,
     pub backpressured_ratio: Option<f64>,
     pub records_in_per_sec: Option<f64>,
     pub records_out_per_sec: Option<f64>,
 }
 
 const LOAD_METRICS_QUERY: &str = "get=busyTimeMsPerSecond,backPressuredTimeMsPerSecond,\
-numRecordsInPerSecond,numRecordsOutPerSecond&agg=max,sum";
+numRecordsInPerSecond,numRecordsOutPerSecond&agg=max,avg,sum";
 
 #[derive(Deserialize)]
 struct AggregatedMetric {
     id: String,
+    #[serde(default, deserialize_with = "measured")]
     max: Option<f64>,
+    #[serde(default, deserialize_with = "measured")]
+    avg: Option<f64>,
+    #[serde(default, deserialize_with = "measured")]
     sum: Option<f64>,
+}
+
+/// Flink sends the string "NaN" where it cannot measure, as for the busy time of some
+/// sources (seen for the SQL datagen source on 2.2.1).
+fn measured<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Value {
+        Number(f64),
+        Text(String),
+    }
+    let number = match Option::<Value>::deserialize(deserializer)? {
+        Some(Value::Number(number)) => Some(number),
+        Some(Value::Text(text)) => text.parse().ok(),
+        None => None,
+    };
+    Ok(number.filter(|n: &f64| n.is_finite()))
 }
 
 impl From<Vec<AggregatedMetric>> for VertexLoad {
@@ -186,6 +212,9 @@ impl From<Vec<AggregatedMetric>> for VertexLoad {
             busy_ratio: find("busyTimeMsPerSecond")
                 .and_then(|m| m.max)
                 .map(ms_per_sec_to_ratio),
+            average_busy_ratio: find("busyTimeMsPerSecond")
+                .and_then(|m| m.avg)
+                .map(ms_per_sec_to_ratio),
             backpressured_ratio: find("backPressuredTimeMsPerSecond")
                 .and_then(|m| m.max)
                 .map(ms_per_sec_to_ratio),
@@ -195,6 +224,7 @@ impl From<Vec<AggregatedMetric>> for VertexLoad {
     }
 }
 
+#[derive(Default)]
 pub struct Checkpoints {
     pub config: CheckpointConfig,
     pub stats: CheckpointStats,
@@ -204,8 +234,7 @@ impl Checkpoints {
     /// Flink still answers both endpoints for a job without checkpointing; it reports
     /// `Long.MAX_VALUE` as the interval (observed on 2.0.0).
     pub fn is_enabled(&self) -> bool {
-        let interval_set = self.config.interval > 0 && self.config.interval != i64::MAX;
-        interval_set || self.stats.counts.total > 0
+        self.config.has_interval() || self.stats.counts.total > 0
     }
 }
 
@@ -215,10 +244,19 @@ pub struct CheckpointConfig {
     pub mode: String,
     pub interval: i64,
     pub timeout: i64,
+    pub min_pause: i64,
+    pub max_concurrent: i64,
     pub unaligned_checkpoints: bool,
     pub tolerable_failed_checkpoints: i64,
     pub state_backend: String,
     pub checkpoint_storage: String,
+}
+
+impl CheckpointConfig {
+    /// Without one the job takes no checkpoints, and the other values mean nothing.
+    pub fn has_interval(&self) -> bool {
+        self.interval > 0 && self.interval != i64::MAX
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -344,10 +382,16 @@ pub struct JvmLoad {
     pub heap_max: Option<i64>,
     /// TaskManagers only.
     pub managed_used: Option<i64>,
+    pub metaspace_used: Option<i64>,
+    pub metaspace_max: Option<i64>,
+    /// Share of the time spent in garbage collection.
+    pub gc_ratio: Option<f64>,
 }
 
 const JVM_METRICS_QUERY: &str = "get=Status.JVM.CPU.Load,Status.JVM.Memory.Heap.Used,\
-Status.JVM.Memory.Heap.Max,Status.Flink.Memory.Managed.Used";
+Status.JVM.Memory.Heap.Max,Status.Flink.Memory.Managed.Used,\
+Status.JVM.Memory.Metaspace.Used,Status.JVM.Memory.Metaspace.Max,\
+Status.JVM.GarbageCollector.All.TimeMsPerSecond";
 
 /// Flink reports single-instance metric values as strings.
 #[derive(Default, Deserialize)]
@@ -374,6 +418,12 @@ impl From<Vec<Metric>> for JvmLoad {
             heap_used: bytes("Status.JVM.Memory.Heap.Used"),
             heap_max: bytes("Status.JVM.Memory.Heap.Max"),
             managed_used: bytes("Status.Flink.Memory.Managed.Used"),
+            metaspace_used: bytes("Status.JVM.Memory.Metaspace.Used"),
+            metaspace_max: bytes("Status.JVM.Memory.Metaspace.Max"),
+            gc_ratio: find("Status.JVM.GarbageCollector.All.TimeMsPerSecond")
+                .and_then(|v| v.parse::<f64>().ok())
+                .filter(|ms| ms.is_finite())
+                .map(|ms| ms / 1000.0),
         }
     }
 }
@@ -424,6 +474,7 @@ pub enum JobSection {
     Vertices,
     Checkpoints,
     Exceptions,
+    Diagnosis,
 }
 
 /// What the poller loads beyond the cluster and job overviews: the data of the open view.
@@ -449,6 +500,40 @@ pub struct Snapshot {
     pub jobs: Vec<Job>,
     pub watched: Option<WatchedJob>,
     pub nodes: Option<Result<ClusterNodes, String>>,
+    /// Loaded with a job or the Cluster view, for the current values next to advice.
+    pub config: Option<Arc<ClusterConfig>>,
+}
+
+#[derive(Default)]
+pub struct ClusterConfig {
+    /// What the JobManager was started with; options left at their default are missing.
+    /// `None` when it could not be read.
+    pub options: Option<BTreeMap<String, String>>,
+    /// Without load. Their memory layout is what Flink made of the options. Empty when
+    /// they could not be read.
+    pub taskmanagers: Vec<TaskManager>,
+}
+
+#[cfg(test)]
+impl ClusterConfig {
+    pub fn new<'a>(options: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self {
+        Self {
+            options: Some(
+                options
+                    .into_iter()
+                    .map(|(key, value)| (key.to_owned(), value.to_owned()))
+                    .collect(),
+            ),
+            taskmanagers: Vec::new(),
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ConfigEntry {
+    key: String,
+    value: Option<String>,
 }
 
 pub struct ClusterNodes {
@@ -466,20 +551,80 @@ pub struct WatchedJob {
 
 pub struct LoadedJob {
     pub detail: JobDetail,
-    pub section: SectionData,
+    /// Of the vertex table, when its open tab needs data of its own.
+    pub panel: Option<LoadedPanel>,
+    /// Loaded in every section while the job runs, for the diagnosis.
+    pub checkpoints: Option<CheckpointsResult>,
+    /// Loaded in every section while the job runs or after it failed.
+    pub exceptions: Option<ExceptionsResult>,
 }
 
-/// What the open section needs beyond the job detail. Vertex load lives on the
-/// vertices themselves, so that section carries only the panel's data, when its tab
-/// needs any.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "one value per refresh, so boxing would only add indirection"
-)]
-pub enum SectionData {
-    Vertices(Option<LoadedPanel>),
-    Checkpoints(Result<Checkpoints, String>),
-    Exceptions(Result<Exceptions, String>),
+pub type CheckpointsResult = Result<Arc<Checkpoints>, String>;
+pub type ExceptionsResult = Result<Arc<Exceptions>, String>;
+
+/// What only the diagnosis and its advice need can be slightly old, so most refreshes
+/// reuse it instead of asking Flink. A section that shows such data itself loads it anew.
+#[derive(Default)]
+pub struct JobCache {
+    checkpoints: Cached<Checkpoints>,
+    exceptions: Cached<Exceptions>,
+    config: Cached<ClusterConfig>,
+}
+
+impl JobCache {
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
+struct Cached<T>(Option<CacheEntry<T>>);
+
+struct CacheEntry<T> {
+    key: String,
+    fetched_at: Instant,
+    /// Errors are kept too: an endpoint that times out would otherwise stall every refresh.
+    result: Result<Arc<T>, String>,
+}
+
+const JOB_CACHE_TTL: Duration = Duration::from_secs(15);
+
+impl<T> Default for Cached<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<T> Cached<T> {
+    fn get(&self, key: &str, now: Instant) -> Option<Result<Arc<T>, String>> {
+        self.0
+            .as_ref()
+            .filter(|c| c.key == key)
+            .filter(|c| now.duration_since(c.fetched_at) < JOB_CACHE_TTL)
+            .map(|c| c.result.clone())
+    }
+
+    fn store(&mut self, key: &str, now: Instant, result: Result<Arc<T>, String>) {
+        self.0 = Some(CacheEntry {
+            key: key.to_owned(),
+            fetched_at: now,
+            result,
+        });
+    }
+
+    /// `must_be_fresh` for the section that shows the data itself.
+    fn get_or_fetch(
+        &mut self,
+        key: &str,
+        must_be_fresh: bool,
+        fetch: impl FnOnce() -> anyhow::Result<T>,
+    ) -> Result<Arc<T>, String> {
+        if !must_be_fresh && let Some(result) = self.get(key, Instant::now()) {
+            return result;
+        }
+        let result = fetch().map(Arc::new).map_err(|e| format!("{e:#}"));
+        self.store(key, Instant::now(), result.clone());
+        result
+    }
 }
 
 pub struct Client {
@@ -499,12 +644,12 @@ impl Client {
         }
     }
 
-    pub fn snapshot(&self, focus: &Focus) -> anyhow::Result<Snapshot> {
+    pub fn snapshot(&self, focus: &Focus, cache: &mut JobCache) -> anyhow::Result<Snapshot> {
         let cluster = self.get("/overview")?;
         let mut jobs = self.get::<JobsOverview>("/jobs/overview")?.jobs;
         sort_jobs(&mut jobs);
         let watched = match focus {
-            Focus::Job(watch, panel) => Some(self.watched_job(watch, panel.as_ref())),
+            Focus::Job(watch, panel) => Some(self.watched_job(watch, panel.as_ref(), cache)),
             _ => None,
         };
         let nodes = (focus == &Focus::Cluster).then(|| {
@@ -518,12 +663,33 @@ impl Client {
                 })
                 .map_err(|e| format!("{e:#}"))
         });
+        let config = (focus != &Focus::Overview)
+            .then(|| {
+                cache
+                    .config
+                    .get_or_fetch("", false, || Ok(self.cluster_config()))
+            })
+            .and_then(Result::ok);
         Ok(Snapshot {
             cluster,
             jobs,
             watched,
             nodes,
+            config,
         })
+    }
+
+    /// Each part is read on its own, so that one failing endpoint does not hide the other.
+    fn cluster_config(&self) -> ClusterConfig {
+        let options = self.get::<Vec<ConfigEntry>>("/jobmanager/config").ok();
+        let taskmanagers = self.get::<TaskManagers>("/taskmanagers");
+        ClusterConfig {
+            options: options.map(|entries| {
+                let set = |e: ConfigEntry| Some((e.key, e.value?));
+                entries.into_iter().filter_map(set).collect()
+            }),
+            taskmanagers: taskmanagers.map(|t| t.taskmanagers).unwrap_or_default(),
+        }
     }
 
     fn taskmanagers(&self) -> anyhow::Result<Vec<TaskManager>> {
@@ -542,29 +708,45 @@ impl Client {
         Ok(taskmanagers)
     }
 
-    fn watched_job(&self, watch: &Watch, panel: Option<&PanelWatch>) -> WatchedJob {
+    fn watched_job(
+        &self,
+        watch: &Watch,
+        panel: Option<&PanelWatch>,
+        cache: &mut JobCache,
+    ) -> WatchedJob {
         let to_message = |e: anyhow::Error| format!("{e:#}");
-        let with_load = watch.section == JobSection::Vertices;
+        let jid = &watch.jid;
         // Section data is fetched only after the detail succeeded: during an outage it
         // would add one more timeout before the screen can show the error.
-        let loaded = self.job_detail(&watch.jid, with_load).map(|detail| {
-            let section = match watch.section {
-                JobSection::Vertices => SectionData::Vertices(panel.and_then(|panel| {
-                    let data = self.vertex_panel(&watch.jid, panel)?.map_err(to_message);
-                    Some(LoadedPanel {
-                        watch: panel.clone(),
-                        data,
-                    })
-                })),
-                JobSection::Checkpoints => {
-                    SectionData::Checkpoints(self.checkpoints(&watch.jid).map_err(to_message))
-                }
-                JobSection::Exceptions => SectionData::Exceptions(
-                    self.get(&format!("/jobs/{}/exceptions", watch.jid))
-                        .map_err(to_message),
-                ),
-            };
-            LoadedJob { detail, section }
+        let loaded = self.job_detail(watch).map(|detail| {
+            // A job that changes state has new exceptions, so older data must not explain it.
+            let key = format!("{jid} {}", detail.state);
+            let is_open = |section| watch.section == section;
+            // A failed job's checkpoint settings are the current values its advice shows.
+            let is_diagnosed = is_diagnosed_state(&detail.state);
+            let checkpoints = (is_diagnosed || is_open(JobSection::Checkpoints)).then(|| {
+                let fresh = is_open(JobSection::Checkpoints);
+                let fetch = || self.checkpoints(jid);
+                cache.checkpoints.get_or_fetch(&key, fresh, fetch)
+            });
+            let exceptions = (is_diagnosed || is_open(JobSection::Exceptions)).then(|| {
+                let fresh = is_open(JobSection::Exceptions);
+                let fetch = || self.get(&format!("/jobs/{jid}/exceptions"));
+                cache.exceptions.get_or_fetch(&key, fresh, fetch)
+            });
+            let panel = panel.and_then(|panel| {
+                let data = self.vertex_panel(jid, panel)?.map_err(to_message);
+                Some(LoadedPanel {
+                    watch: panel.clone(),
+                    data,
+                })
+            });
+            LoadedJob {
+                detail,
+                panel,
+                checkpoints,
+                exceptions,
+            }
         });
         WatchedJob {
             watch: watch.clone(),
@@ -572,16 +754,39 @@ impl Client {
         }
     }
 
+    /// Everything the diagnosis of one job reads.
+    pub fn scan_job(&self, jid: &str) -> Result<LoadedJob, String> {
+        let watch = Watch {
+            jid: jid.to_owned(),
+            section: JobSection::Diagnosis,
+        };
+        self.watched_job(&watch, None, &mut JobCache::default())
+            .loaded
+    }
+
+    /// Defaults, which count as disabled, for a job without a checkpoint coordinator such
+    /// as a batch job: Flink answers 404 with "Checkpointing is not enabled for this job"
+    /// (seen on 2.2.1).
     fn checkpoints(&self, jid: &str) -> anyhow::Result<Checkpoints> {
+        match self.reported_checkpoints(jid) {
+            Err(e) if is_not_found(&e) => Ok(Checkpoints::default()),
+            other => other,
+        }
+    }
+
+    fn reported_checkpoints(&self, jid: &str) -> anyhow::Result<Checkpoints> {
         Ok(Checkpoints {
             config: self.get(&format!("/jobs/{jid}/checkpoints/config"))?,
             stats: self.get(&format!("/jobs/{jid}/checkpoints"))?,
         })
     }
 
-    fn job_detail(&self, jid: &str, with_load: bool) -> anyhow::Result<JobDetail> {
+    /// With the load of each vertex, which the diagnosis reads in every section while
+    /// the job runs.
+    fn job_detail(&self, watch: &Watch) -> anyhow::Result<JobDetail> {
+        let jid = &watch.jid;
         let mut detail: JobDetail = self.get(&format!("/jobs/{jid}"))?;
-        if !with_load {
+        if watch.section != JobSection::Vertices && is_terminal_state(&detail.state) {
             return Ok(detail);
         }
         for vertex in &mut detail.vertices {
@@ -595,6 +800,9 @@ impl Client {
                 // failure aborts instead: retrying it per vertex would stack one timeout
                 // per vertex and stall the poller.
                 Err(e) if is_bad_response(&e) => None,
+                // The other sections do not show the load; without it the diagnosis says
+                // it cannot judge these vertices.
+                Err(_) if watch.section != JobSection::Vertices => break,
                 Err(e) => return Err(e),
             };
         }
@@ -611,6 +819,13 @@ impl Client {
     }
 }
 
+fn is_not_found(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<ureq::Error>(),
+        Some(ureq::Error::StatusCode(404))
+    )
+}
+
 fn is_bad_response(error: &anyhow::Error) -> bool {
     matches!(
         error.downcast_ref::<ureq::Error>(),
@@ -620,6 +835,12 @@ fn is_bad_response(error: &anyhow::Error) -> bool {
 
 pub fn is_terminal_state(state: &str) -> bool {
     matches!(state, "FINISHED" | "CANCELED" | "FAILED")
+}
+
+/// Whether the diagnosis has something to say: about a job that is not over, or about why
+/// it failed.
+pub fn is_diagnosed_state(state: &str) -> bool {
+    !is_terminal_state(state) || state == "FAILED"
 }
 
 fn sort_jobs(jobs: &mut [Job]) {
@@ -714,14 +935,107 @@ mod tests {
             },
         };
 
+        assert!(!Checkpoints::default().is_enabled());
         assert!(!checkpoints(i64::MAX, 0).is_enabled());
         assert!(checkpoints(5_000, 0).is_enabled());
         assert!(checkpoints(i64::MAX, 3).is_enabled());
     }
 
+    /// Answers each request with the body of its path, or 500 for any other path.
+    fn serve(bodies: &'static [(&'static str, &'static str)]) -> Client {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                let request = lines.next().unwrap().unwrap();
+                while lines.next().is_some_and(|line| !line.unwrap().is_empty()) {}
+                let path = request.split(' ').nth(1).unwrap();
+                let body = bodies.iter().find(|(p, _)| *p == path).map(|(_, b)| *b);
+                let status = if body.is_some() {
+                    "200 OK"
+                } else {
+                    "500 Error"
+                };
+                let body = body.unwrap_or("{}");
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        Client::new(&url, Duration::from_secs(5))
+    }
+
+    #[test]
+    fn one_failing_endpoint_does_not_hide_the_other_half_of_the_config() {
+        let without_options = serve(&[("/taskmanagers", r#"{"taskmanagers":[{"id":"a"}]}"#)]);
+        let config = without_options.cluster_config();
+        assert!(config.options.is_none());
+        assert_eq!(config.taskmanagers.len(), 1);
+
+        let without_taskmanagers = serve(&[(
+            "/jobmanager/config",
+            r#"[{"key":"a","value":"1"},{"key":"b","value":null}]"#,
+        )]);
+        let config = without_taskmanagers.cluster_config();
+        assert_eq!(config.options.unwrap().len(), 1);
+        assert!(config.taskmanagers.is_empty());
+    }
+
+    #[test]
+    fn a_failed_job_still_loads_its_checkpoint_settings_and_exceptions() {
+        let client = serve(&[
+            ("/jobs/j", r#"{"jid":"j","state":"FAILED"}"#),
+            (
+                "/jobs/j/checkpoints/config",
+                r#"{"interval":2000,"tolerable_failed_checkpoints":3}"#,
+            ),
+            ("/jobs/j/checkpoints", "{}"),
+            ("/jobs/j/exceptions", "{}"),
+        ]);
+        let watch = Watch {
+            jid: "j".into(),
+            section: JobSection::Diagnosis,
+        };
+
+        let job = client.watched_job(&watch, None, &mut JobCache::default());
+
+        let job = job.loaded.unwrap();
+        let checkpoints = job.checkpoints.unwrap().unwrap();
+        assert_eq!(checkpoints.config.tolerable_failed_checkpoints, 3);
+        assert!(job.exceptions.unwrap().is_ok());
+    }
+
+    #[test]
+    fn reuses_data_only_for_the_same_job_and_a_short_time() {
+        let mut cache = Cached::<Checkpoints>::default();
+        let stored = Instant::now();
+        cache.store("a RUNNING", stored, Err("timed out".to_owned()));
+
+        let soon = stored + Duration::from_secs(14);
+        assert!(cache.get("a RUNNING", soon).is_some());
+        assert!(cache.get("b RUNNING", soon).is_none());
+        assert!(cache.get("a FAILED", soon).is_none());
+        assert!(cache.get("a RUNNING", stored + JOB_CACHE_TTL).is_none());
+
+        let fetched = |fresh, cache: &mut Cached<Checkpoints>| {
+            cache
+                .get_or_fetch("a RUNNING", fresh, || Ok(Checkpoints::default()))
+                .is_ok()
+        };
+        assert!(!fetched(false, &mut cache), "the stored error");
+        assert!(fetched(true, &mut cache));
+        assert!(fetched(false, &mut cache));
+    }
+
     #[test]
     fn converts_aggregated_metrics_into_load() {
-        let body = r#"[{"id":"busyTimeMsPerSecond","max":930.0,"sum":1200.0},
+        let body = r#"[{"id":"busyTimeMsPerSecond","max":930.0,"avg":400.0,"sum":1200.0},
             {"id":"backPressuredTimeMsPerSecond","max":0.0,"sum":0.0},
             {"id":"numRecordsOutPerSecond","max":500.0,"sum":1500.0}]"#;
 
@@ -731,11 +1045,24 @@ mod tests {
             VertexLoad::from(metrics),
             VertexLoad {
                 busy_ratio: Some(0.93),
+                average_busy_ratio: Some(0.4),
                 backpressured_ratio: Some(0.0),
                 records_in_per_sec: None,
                 records_out_per_sec: Some(1500.0),
             }
         );
+    }
+
+    #[test]
+    fn keeps_backpressure_when_a_source_has_no_busy_time() {
+        let body = r#"[{"id":"busyTimeMsPerSecond","max":"NaN","avg":"NaN","sum":"NaN"},
+            {"id":"backPressuredTimeMsPerSecond","max":1000.0,"avg":1000.0,"sum":2000.0}]"#;
+
+        let load = VertexLoad::from(serde_json::from_str::<Vec<AggregatedMetric>>(body).unwrap());
+
+        assert_eq!(load.busy_ratio, None);
+        assert_eq!(load.average_busy_ratio, None);
+        assert_eq!(load.backpressured_ratio, Some(1.0));
     }
 
     #[test]
@@ -775,7 +1102,8 @@ mod tests {
             "hardware":{"cpuCores":32,"physicalMemory":132068651008,"freeMemory":5234491392},
             "memoryConfiguration":{"taskHeap":5100273552,"totalProcessMemory":17179869184}}]}"#;
         let metrics = r#"[{"id":"Status.JVM.CPU.Load","value":"0.0159"},
-            {"id":"Status.JVM.Memory.Heap.Used","value":"2687159808"}]"#;
+            {"id":"Status.JVM.Memory.Heap.Used","value":"2687159808"},
+            {"id":"Status.JVM.GarbageCollector.All.TimeMsPerSecond","value":"250.0"}]"#;
 
         let tm = &serde_json::from_str::<TaskManagers>(body)
             .unwrap()
@@ -789,6 +1117,7 @@ mod tests {
         assert_eq!(load.cpu_load, Some(0.0159));
         assert_eq!(load.heap_used, Some(2687159808));
         assert_eq!(load.managed_used, None);
+        assert_eq!(load.gc_ratio, Some(0.25));
         let unmeasured = [Metric {
             id: "Status.JVM.CPU.Load".to_owned(),
             value: "-1.0".to_owned(),

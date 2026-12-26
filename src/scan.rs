@@ -1,0 +1,223 @@
+//! Diagnoses the jobs of the Jobs view in the background.
+//!
+//! Every job costs a request per vertex and four more. On a fast network that is a few
+//! milliseconds, but at a 30 ms round trip 30 jobs of 4 vertices took 7.6 s, so this has a
+//! thread of its own, where it cannot hold up the refresh of the open view.
+
+use std::collections::BTreeMap;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::api::{Client, LoadedJob};
+
+/// Flink refreshes the metrics behind its REST API every 10 s by default.
+const SCAN_EVERY: Duration = Duration::from_secs(10);
+
+/// The scan may take this share of the refresh interval; jobs left over come first in the
+/// next round.
+const SHARE_OF_INTERVAL: u32 = 4;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScanTarget {
+    pub jid: String,
+    pub state: String,
+}
+
+pub struct JobScan {
+    pub target: ScanTarget,
+    pub loaded: Result<LoadedJob, String>,
+}
+
+struct Scanned {
+    state: String,
+    at: Instant,
+    /// Nothing about the job can change any more.
+    is_final: bool,
+}
+
+#[derive(Default)]
+struct Schedule(BTreeMap<String, Scanned>);
+
+impl Schedule {
+    /// New jobs first, then the ones scanned longest ago. A job that changed state is due
+    /// at once but gets no precedence: jobs that keep restarting would hold up the rest.
+    fn due(&mut self, targets: Vec<ScanTarget>, now: Instant) -> Vec<ScanTarget> {
+        self.0
+            .retain(|jid, _| targets.iter().any(|target| target.jid == *jid));
+        let mut due: Vec<ScanTarget> = targets
+            .into_iter()
+            .filter(|target| {
+                self.0.get(&target.jid).is_none_or(|scanned| {
+                    scanned.state != target.state
+                        || (!scanned.is_final && now.duration_since(scanned.at) >= SCAN_EVERY)
+                })
+            })
+            .collect();
+        due.sort_by_key(|target| self.0.get(&target.jid).map(|scanned| scanned.at));
+        due
+    }
+
+    /// Scans due jobs as the iterator is read, until the budget is used up.
+    fn round(
+        &mut self,
+        targets: Vec<ScanTarget>,
+        budget: Duration,
+        scan: impl Fn(&str) -> Result<LoadedJob, String>,
+    ) -> impl Iterator<Item = JobScan> {
+        let started = Instant::now();
+        let mut due = self.due(targets, started).into_iter();
+        let mut is_reachable = true;
+        std::iter::from_fn(move || {
+            // After a failure the next job would most likely wait for the same timeout.
+            if !is_reachable || started.elapsed() >= budget {
+                return None;
+            }
+            let target = due.next()?;
+            let loaded = scan(&target.jid);
+            is_reachable = loaded.is_ok();
+            let is_final = target.state == "FAILED"
+                && loaded
+                    .as_ref()
+                    .is_ok_and(|job| matches!(job.exceptions, Some(Ok(_))));
+            self.record(target.clone(), is_final, Instant::now());
+            Some(JobScan { target, loaded })
+        })
+    }
+
+    fn record(&mut self, target: ScanTarget, is_final: bool, at: Instant) {
+        self.0.insert(
+            target.jid,
+            Scanned {
+                state: target.state,
+                at,
+                is_final,
+            },
+        );
+    }
+}
+
+/// Send the jobs worth diagnosing at every refresh of the Jobs view; without that the
+/// thread rests.
+pub fn spawn_scanner(
+    client: Client,
+    interval: Duration,
+) -> (Receiver<JobScan>, Sender<Vec<ScanTarget>>) {
+    let (scan_tx, scan_rx) = mpsc::channel();
+    let (target_tx, target_rx) = mpsc::channel::<Vec<ScanTarget>>();
+    thread::spawn(move || {
+        let mut schedule = Schedule::default();
+        while let Ok(targets) = target_rx.recv() {
+            let targets = target_rx.try_iter().last().unwrap_or(targets);
+            let budget = interval / SHARE_OF_INTERVAL;
+            for scan in schedule.round(targets, budget, |jid| client.scan_job(jid)) {
+                if scan_tx.send(scan).is_err() {
+                    return;
+                }
+            }
+        }
+    });
+    (scan_rx, target_tx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::JobDetail;
+
+    fn target(jid: &str, state: &str) -> ScanTarget {
+        ScanTarget {
+            jid: jid.into(),
+            state: state.into(),
+        }
+    }
+
+    #[test]
+    fn scans_new_jobs_first_then_the_oldest() {
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let mut schedule = Schedule::default();
+        schedule.record(target("recent", "RUNNING"), false, at(15));
+        schedule.record(target("old", "RUNNING"), false, at(8));
+        schedule.record(target("oldest", "RUNNING"), false, at(0));
+        schedule.record(target("changed", "RUNNING"), false, at(19));
+        schedule.record(target("failed", "FAILED"), true, at(0));
+
+        let targets = vec![
+            target("recent", "RUNNING"),
+            target("old", "RUNNING"),
+            target("oldest", "RUNNING"),
+            target("changed", "RESTARTING"),
+            target("failed", "FAILED"),
+            target("new", "RUNNING"),
+        ];
+        let due: Vec<String> = schedule
+            .due(targets, at(20))
+            .into_iter()
+            .map(|t| t.jid)
+            .collect();
+
+        assert_eq!(due, ["new", "oldest", "old", "changed"]);
+    }
+
+    fn scanned(
+        schedule: &mut Schedule,
+        budget: Duration,
+        scan: impl Fn(&str) -> Result<LoadedJob, String>,
+    ) -> Vec<String> {
+        let targets = ["a", "b", "c"].map(|jid| target(jid, "RUNNING")).to_vec();
+        schedule
+            .round(targets, budget, scan)
+            .map(|scan| scan.target.jid)
+            .collect()
+    }
+
+    fn loaded() -> LoadedJob {
+        LoadedJob {
+            detail: JobDetail::default(),
+            panel: None,
+            checkpoints: None,
+            exceptions: None,
+        }
+    }
+
+    #[test]
+    fn a_round_stops_at_its_budget_and_the_next_one_continues() {
+        let mut schedule = Schedule::default();
+        let slow = |_: &str| {
+            thread::sleep(Duration::from_millis(20));
+            Ok(loaded())
+        };
+        let budget = Duration::from_millis(10);
+
+        assert_eq!(scanned(&mut schedule, budget, slow), ["a"]);
+        assert_eq!(scanned(&mut schedule, budget, slow), ["b"]);
+        assert_eq!(scanned(&mut schedule, budget, slow), ["c"]);
+    }
+
+    #[test]
+    fn a_failing_job_ends_the_round_but_not_the_turn_of_the_others() {
+        let mut schedule = Schedule::default();
+        let budget = Duration::from_secs(60);
+        let scan = |jid: &str| {
+            if jid == "a" {
+                Err("timed out".to_owned())
+            } else {
+                Ok(loaded())
+            }
+        };
+
+        assert_eq!(scanned(&mut schedule, budget, scan), ["a"]);
+        assert_eq!(scanned(&mut schedule, budget, scan), ["b", "c"]);
+    }
+
+    #[test]
+    fn forgets_jobs_that_are_gone() {
+        let now = Instant::now();
+        let mut schedule = Schedule::default();
+        schedule.record(target("a", "FAILED"), true, now);
+
+        assert!(schedule.due(Vec::new(), now).is_empty());
+        assert_eq!(schedule.due(vec![target("a", "FAILED")], now).len(), 1);
+    }
+}

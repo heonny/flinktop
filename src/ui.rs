@@ -1,5 +1,7 @@
+mod advice;
 mod checkpoints;
 mod cluster;
+mod diagnosis;
 mod drilldown;
 mod exceptions;
 mod node;
@@ -14,11 +16,13 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Row, Table, TableState, Tabs, Wrap};
 
 use crate::api::{
-    ClusterOverview, Job, JobDetail, JobSection, LoadedPanel, SectionData, VertexTab, Watch,
-    WatchedJob,
+    ClusterConfig, ClusterOverview, Job, JobDetail, JobSection, LoadedPanel, Snapshot, VertexTab,
+    Watch, WatchedJob,
 };
+use crate::diagnosis::{BACKPRESSURE_HIGH, BACKPRESSURE_LOW, BUSY_HIGH, Diagnosis};
 use crate::node::NodeBody;
-use crate::{App, View, watched_for};
+use crate::{App, Lang, View, watched_for};
+use advice::Current;
 use unicode_width::UnicodeWidthChar;
 
 /// Secondary text such as labels, ids and key hints. ANSI "bright black" comes from the
@@ -45,13 +49,34 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         (_, None) => frame.render_widget(placeholder(app), body),
         (View::Jobs, Some(snapshot)) => {
             let content = cluster_tabs(frame, body, 0);
-            let table = jobs_table(&snapshot.jobs, content);
-            frame.render_stateful_widget(table, content, &mut app.table);
+            let [line_area, table_area] =
+                Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(content);
+            if let Some(job) = app.selected_job() {
+                let width = line_area.width.into();
+                let line = diagnosis::job_line(job, app.scan_of(job), app.lang, width);
+                frame.render_widget(line, line_area);
+            }
+            let cells = snapshot
+                .jobs
+                .iter()
+                .map(|job| diagnosis::job_cell(job, app.scan_of(job)))
+                .collect();
+            let table = jobs_table(&snapshot.jobs, cells, table_area);
+            frame.render_stateful_widget(table, table_area, &mut app.table);
         }
         (View::Cluster, Some(snapshot)) => {
+            let config = loaded_config(snapshot);
             let content = cluster_tabs(frame, body, 1);
             match &snapshot.nodes {
-                Some(Ok(nodes)) => cluster::render(frame, content, nodes, &mut app.cluster_table),
+                Some(Ok(nodes)) => cluster::render(
+                    frame,
+                    content,
+                    nodes,
+                    config,
+                    (&app.cluster_diagnosis, app.lang),
+                    &mut app.cluster_table,
+                    &mut app.panel_scroll,
+                ),
                 Some(Err(error)) => frame.render_widget(
                     message(format!("Could not load TaskManagers: {error}").red()),
                     content,
@@ -64,6 +89,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 frame,
                 body,
                 watched,
+                (app.diagnosis.as_ref(), loaded_config(snapshot), app.lang),
                 app.vertex_tab,
                 &mut app.detail_table,
                 &mut app.panel_scroll,
@@ -73,6 +99,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         (View::Node(_), Some(_)) => unreachable!("drawn above"),
     }
     frame.render_widget(status_line(app), status);
+}
+
+fn loaded_config(snapshot: &Snapshot) -> Option<&ClusterConfig> {
+    snapshot.config.as_deref()
 }
 
 /// Tabs over the two cluster-wide views; returns the area left for the selected one.
@@ -98,6 +128,7 @@ fn render_job_detail(
     frame: &mut Frame,
     area: Rect,
     watched: &WatchedJob,
+    (diagnosis, config, lang): (Option<&Diagnosis>, Option<&ClusterConfig>, Lang),
     vertex_tab: VertexTab,
     selection: &mut TableState,
     panel_scroll: &mut u16,
@@ -112,7 +143,7 @@ fn render_job_detail(
     };
     let detail = &loaded.detail;
     let [info, tabs, content] = Layout::vertical([
-        Constraint::Length(3),
+        Constraint::Length(if diagnosis.is_some() { 4 } else { 3 }),
         Constraint::Length(1),
         Constraint::Fill(1),
     ])
@@ -123,43 +154,71 @@ fn render_job_detail(
         format!("  duration {}", format_duration(detail.duration)).into(),
         format!("  job id {}", detail.jid).fg(MUTED),
     ]);
+    let mut info_lines = vec![info_line];
+    if let Some(diagnosis) = diagnosis {
+        let width = usize::from(info.width.saturating_sub(2));
+        info_lines.push(diagnosis::summary_line(diagnosis, lang, width));
+    }
     let title = format!(" {} ", detail.name);
     frame.render_widget(
-        Paragraph::new(info_line).block(Block::bordered().title(title)),
+        Paragraph::new(info_lines).block(Block::bordered().title(title)),
         info,
     );
 
-    let tab_index = match loaded.section {
-        SectionData::Vertices(_) => 0,
-        SectionData::Checkpoints(_) => 1,
-        SectionData::Exceptions(_) => 2,
+    let section = watched.watch.section;
+    let tab_index = match section {
+        JobSection::Vertices => 0,
+        JobSection::Checkpoints => 1,
+        JobSection::Exceptions => 2,
+        JobSection::Diagnosis => 3,
     };
     frame.render_widget(
-        Tabs::new([" 1 Vertices ", " 2 Checkpoints ", " 3 Exceptions "])
-            .select(tab_index)
-            .highlight_style(Style::new().add_modifier(Modifier::REVERSED)),
+        Tabs::new([
+            Line::from(" 1 Vertices "),
+            Line::from(" 2 Checkpoints "),
+            Line::from(" 3 Exceptions "),
+            diagnosis::tab_title(diagnosis),
+        ])
+        .select(tab_index)
+        .highlight_style(Style::new().add_modifier(Modifier::REVERSED)),
         tabs,
     );
 
-    match &loaded.section {
-        SectionData::Vertices(panel) => {
-            let panel = (vertex_tab, panel.as_ref());
-            render_vertices(frame, content, detail, panel, selection, panel_scroll);
+    match section {
+        JobSection::Vertices => {
+            let panel = (vertex_tab, loaded.panel.as_ref());
+            let job = (detail, diagnosis);
+            render_vertices(frame, content, job, panel, selection, panel_scroll);
         }
-        SectionData::Checkpoints(Ok(checkpoints)) => {
-            checkpoints::render(frame, content, checkpoints, selection)
+        JobSection::Checkpoints => match &loaded.checkpoints {
+            Some(Ok(checkpoints)) => checkpoints::render(frame, content, checkpoints, selection),
+            Some(Err(error)) => frame.render_widget(
+                message(format!("Could not load checkpoints: {error}").red()),
+                content,
+            ),
+            None => frame.render_widget(message("Loading..."), content),
+        },
+        JobSection::Exceptions => match &loaded.exceptions {
+            Some(Ok(exceptions)) => {
+                exceptions::render(frame, content, &exceptions.history, selection, panel_scroll)
+            }
+            Some(Err(error)) => frame.render_widget(
+                message(format!("Could not load exceptions: {error}").red()),
+                content,
+            ),
+            None => frame.render_widget(message("Loading..."), content),
+        },
+        JobSection::Diagnosis => {
+            let current = Current {
+                cluster: config,
+                job: match &loaded.checkpoints {
+                    Some(Ok(checkpoints)) => Some(&checkpoints.config),
+                    _ => None,
+                },
+                taskmanagers: config.map_or(&[], |config| &config.taskmanagers),
+            };
+            diagnosis::render(frame, content, diagnosis, (current, lang), panel_scroll);
         }
-        SectionData::Checkpoints(Err(error)) => frame.render_widget(
-            message(format!("Could not load checkpoints: {error}").red()),
-            content,
-        ),
-        SectionData::Exceptions(Ok(exceptions)) => {
-            exceptions::render(frame, content, &exceptions.history, selection, panel_scroll)
-        }
-        SectionData::Exceptions(Err(error)) => frame.render_widget(
-            message(format!("Could not load exceptions: {error}").red()),
-            content,
-        ),
     }
 }
 
@@ -169,7 +228,7 @@ fn render_job_detail(
 fn render_vertices(
     frame: &mut Frame,
     area: Rect,
-    detail: &JobDetail,
+    (detail, diagnosis): (&JobDetail, Option<&Diagnosis>),
     (tab, panel): (VertexTab, Option<&LoadedPanel>),
     selection: &mut TableState,
     panel_scroll: &mut u16,
@@ -180,7 +239,7 @@ fn render_vertices(
     // Half the area whatever the tab or vertex shows, so neither the table nor the
     // panel jumps when the tab changes, the selection moves or a tab's rows load.
     let [table_area, panel_area] = Layout::vertical([Constraint::Fill(1); 2]).areas(area);
-    let table = vertices_table(detail, table_area);
+    let table = vertices_table(detail, diagnosis, table_area);
     frame.render_stateful_widget(table, table_area, selection);
     vertex::render_panel(
         frame,
@@ -199,9 +258,15 @@ fn vertex_label(detail: &JobDetail, vertex_id: &str) -> String {
         .map_or_else(|| "?".to_owned(), |n| n.to_string())
 }
 
-fn vertices_table(detail: &JobDetail, area: Rect) -> Table<'_> {
+/// A bottleneck turns every vertex before it red as well, so once one is found only its
+/// own row keeps the strong color and the rows waiting for it are toned down.
+fn vertices_table<'a>(
+    detail: &'a JobDetail,
+    diagnosis: Option<&Diagnosis>,
+    area: Rect,
+) -> Table<'a> {
     let widths = [
-        Constraint::Length(3),
+        Constraint::Length(4),
         Constraint::Length(12),
         Constraint::Fill(1),
         Constraint::Length(20),
@@ -222,8 +287,22 @@ fn vertices_table(detail: &JobDetail, area: Rect) -> Table<'_> {
             })
             .collect();
         let load = vertex.load.as_ref();
+        let number = i + 1;
+        let cause = diagnosis.and_then(|d| d.bottleneck_at(number));
+        let is_waiting = diagnosis.is_some_and(|d| d.is_waiting(number));
+        let backpressure_style = if is_waiting {
+            waiting_style
+        } else {
+            backpressure_style
+        };
         let cells = [
-            Span::raw((i + 1).to_string()),
+            match cause {
+                Some(finding) => Span::styled(
+                    format!("●{number}"),
+                    diagnosis::severity_style(finding.severity()),
+                ),
+                None => Span::raw(number.to_string()),
+            },
             Span::styled(vertex.status.as_str(), state_style(&vertex.status)),
             Span::raw(vertex.name.as_str()),
             Span::raw(if inputs.is_empty() {
@@ -266,7 +345,7 @@ fn ratio_span(ratio: Option<f64>, style: fn(f64) -> Style) -> Span<'static> {
 
 fn busy_style(ratio: f64) -> Style {
     match ratio {
-        r if r >= 0.8 => Style::new().red().bold(),
+        r if r >= BUSY_HIGH => Style::new().red().bold(),
         r if r >= 0.5 => Style::new().yellow(),
         _ => Style::new(),
     }
@@ -275,10 +354,14 @@ fn busy_style(ratio: f64) -> Style {
 /// Same grading as Flink's back pressure docs: up to 10% OK, up to 50% LOW, above HIGH.
 fn backpressure_style(ratio: f64) -> Style {
     match ratio {
-        r if r > 0.5 => Style::new().red().bold(),
-        r if r > 0.1 => Style::new().yellow(),
+        r if r > BACKPRESSURE_HIGH => Style::new().red().bold(),
+        r if r > BACKPRESSURE_LOW => Style::new().yellow(),
         _ => Style::new(),
     }
+}
+
+fn waiting_style(_: f64) -> Style {
+    Style::new().yellow()
 }
 
 /// Short enough that a vertex fed by two inputs ("1 BCAST, 2 REBAL") fits the column.
@@ -328,8 +411,9 @@ fn cluster_spans(c: &ClusterOverview) -> Vec<Span<'static>> {
     ]
 }
 
-fn jobs_table(jobs: &[Job], area: Rect) -> Table<'_> {
+fn jobs_table<'a>(jobs: &'a [Job], diagnoses: Vec<Span<'a>>, area: Rect) -> Table<'a> {
     let widths = [
+        Constraint::Length(4),
         Constraint::Length(12),
         Constraint::Fill(1),
         Constraint::Length(10),
@@ -337,8 +421,9 @@ fn jobs_table(jobs: &[Job], area: Rect) -> Table<'_> {
         Constraint::Length(32),
     ];
     let columns = column_widths(area, &widths);
-    let rows = jobs.iter().map(|job| {
+    let rows = jobs.iter().zip(diagnoses).map(|(job, diagnosis)| {
         let cells = [
+            diagnosis,
             Span::styled(job.state.as_str(), state_style(&job.state)),
             Span::raw(job.name.as_str()),
             Span::raw(format_duration(job.duration)),
@@ -348,7 +433,7 @@ fn jobs_table(jobs: &[Job], area: Rect) -> Table<'_> {
         fitted_row(cells, &columns)
     });
     Table::new(rows, widths)
-        .header(Row::new(["STATE", "NAME", "DURATION", "TASKS", "JOB ID"]).bold())
+        .header(Row::new(["DIAG", "STATE", "NAME", "DURATION", "TASKS", "JOB ID"]).bold())
         .block(Block::bordered().title(format!(" Jobs ({}) ", jobs.len())))
         .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED))
 }
@@ -414,7 +499,7 @@ fn placeholder(app: &App) -> Paragraph<'_> {
 fn status_line(app: &App) -> Line<'_> {
     let keys = match &app.view {
         View::Jobs => " q quit  j/k move  enter open  tab cluster  r refresh ",
-        View::Cluster => " esc back  tab jobs  j/k move  enter logs  q quit  r refresh ",
+        View::Cluster => " esc back  tab jobs  j/k move  enter logs  pgup/pgdn panel  q quit  r refresh ",
         View::Node(view) => match view.body {
             NodeBody::Files(_) => " esc back  tab/1-4 tab  j/k move  enter open  r reload  q quit ",
             NodeBody::Text { .. } => {
@@ -430,6 +515,10 @@ fn status_line(app: &App) -> Line<'_> {
             section: JobSection::Vertices,
             ..
         }) => " esc back  tab section  j/k move  [ ] panel tab  pgup/pgdn panel  q quit  r refresh ",
+        View::JobDetail(Watch {
+            section: JobSection::Diagnosis,
+            ..
+        }) => " esc back  tab section  j/k pgup/pgdn scroll  q quit  r refresh ",
         View::JobDetail(_) => {
             " esc back  tab section  j/k move  pgup/pgdn panel  q quit  r refresh "
         }

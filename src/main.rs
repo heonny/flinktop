@@ -1,8 +1,11 @@
 mod api;
+mod diagnosis;
 mod node;
+mod scan;
 mod ui;
 mod viewer;
 
+use std::collections::BTreeMap;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -13,10 +16,12 @@ use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers
 use ratatui::widgets::TableState;
 
 use api::{
-    CheckpointEntry, Client, ExceptionEntry, Focus, Job, JobSection, Node, PanelWatch, SectionData,
+    CheckpointEntry, Client, ExceptionEntry, Focus, Job, JobCache, JobSection, Node, PanelWatch,
     Snapshot, Vertex, VertexTab, Watch, WatchedJob,
 };
+use diagnosis::{ClusterDiagnosis, Diagnosis};
 use node::{FetchRequest, Fetched, KeyOutcome, NodeView};
+use scan::{JobScan, ScanTarget};
 
 #[derive(Parser)]
 #[command(version, about = "Terminal monitor for Apache Flink clusters")]
@@ -28,6 +33,16 @@ struct Args {
     /// Refresh interval in seconds
     #[arg(short, long, default_value_t = 2, value_parser = clap::value_parser!(u64).range(1..))]
     interval: u64,
+
+    /// Language of the diagnosis; everything else stays in English
+    #[arg(long, value_enum, default_value_t = Lang::En)]
+    lang: Lang,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum Lang {
+    En,
+    Ko,
 }
 
 type PollResult = Result<Snapshot, String>;
@@ -51,6 +66,21 @@ pub enum View {
 /// apart from the poller's timeout, which follows the refresh interval.
 const NODE_FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// A scan older than this no longer describes the job, as after a long time in another
+/// view. It leaves room for a slow round: 100 jobs of 4 vertices at a 100 ms round trip
+/// take 80 s of requests, and the scan runs a quarter of the time.
+const SCAN_VALID_FOR: Duration = Duration::from_secs(10 * 60);
+
+/// What is known about a job from the background scan, or from when it was open.
+pub struct ScannedJob {
+    /// `None` when the job could never be loaded.
+    pub diagnosis: Option<Diagnosis>,
+    /// The latest scan failed, so `diagnosis` is from an earlier one.
+    pub is_failing: bool,
+    state: String,
+    at: Instant,
+}
+
 pub struct App {
     pub url: String,
     pub view: View,
@@ -66,6 +96,14 @@ pub struct App {
     pub panel_scroll: u16,
     /// Tab of the panel under the vertex table; kept across jobs and sections.
     pub vertex_tab: VertexTab,
+    /// Of the job opened last; `None` until it has loaded, and once it finished or was
+    /// canceled.
+    pub diagnosis: Option<Diagnosis>,
+    pub cluster_diagnosis: ClusterDiagnosis,
+    /// By job id.
+    pub scanned_jobs: BTreeMap<String, ScannedJob>,
+    scan_valid_for: Duration,
+    pub lang: Lang,
 }
 
 /// The latest snapshot can still carry the previously watched job or section until the
@@ -81,7 +119,7 @@ pub fn watched_for<'a>(view: &View, snapshot: Option<&'a Snapshot>) -> Option<&'
 }
 
 impl App {
-    fn selected_job(&self) -> Option<&Job> {
+    pub fn selected_job(&self) -> Option<&Job> {
         self.snapshot.as_ref()?.jobs.get(self.table.selected()?)
     }
 
@@ -101,7 +139,103 @@ impl App {
     fn open(&mut self, watch: Watch) {
         self.detail_table.select(Some(0));
         self.panel_scroll = 0;
+        // Continues from the Jobs view's scan. Other time away from the job was not
+        // observed, so waits start over.
+        if !matches!(&self.view, View::JobDetail(old) if old.jid == watch.jid) {
+            self.diagnosis = self
+                .snapshot
+                .as_ref()
+                .and_then(|s| s.jobs.iter().find(|job| job.jid == watch.jid))
+                .and_then(|job| self.scan_of(job))
+                .and_then(|scan| scan.diagnosis.clone());
+        }
         self.view = View::JobDetail(watch);
+    }
+
+    /// `None` until the job has been scanned, and again once that says nothing about now.
+    pub fn scan_of(&self, job: &Job) -> Option<&ScannedJob> {
+        self.scanned_jobs.get(&job.jid).filter(|scan| {
+            let has_findings = || {
+                let diagnosis = scan.diagnosis.as_ref();
+                diagnosis.is_some_and(|d| d.confirmed().next().is_some())
+            };
+            // A job in a restart loop changes state all the time and keeps its findings,
+            // but an all-clear from before the change is void.
+            let still_applies = scan.state == job.state || has_findings();
+            // A failed job does not change any more and is scanned only once.
+            let is_final = scan.state == "FAILED" && job.state == "FAILED";
+            still_applies && (is_final || scan.at.elapsed() < self.scan_valid_for)
+        })
+    }
+
+    /// Jobs for the background scan, or `None` while the Jobs view does not show them.
+    fn scan_targets(&self) -> Option<Vec<ScanTarget>> {
+        let (View::Jobs, Some(snapshot), None) = (&self.view, &self.snapshot, &self.last_error)
+        else {
+            return None;
+        };
+        let targets = snapshot
+            .jobs
+            .iter()
+            .filter(|job| api::is_diagnosed_state(&job.state))
+            .map(|job| ScanTarget {
+                jid: job.jid.clone(),
+                state: job.state.clone(),
+            });
+        Some(targets.collect())
+    }
+
+    fn apply_scan(&mut self, scan: JobScan) {
+        let Some(snapshot) = &self.snapshot else {
+            return;
+        };
+        let ScanTarget { jid, state } = scan.target;
+        let previous = self.scanned_jobs.remove(&jid);
+        let now = Instant::now();
+        let scanned = match (scan.loaded, previous) {
+            (Ok(job), previous) => ScannedJob {
+                diagnosis: Diagnosis::next(
+                    previous.and_then(|p| p.diagnosis),
+                    &job,
+                    &snapshot.cluster,
+                    now,
+                ),
+                is_failing: false,
+                state,
+                at: now,
+            },
+            (Err(_), Some(mut previous)) => {
+                if let Some(diagnosis) = &mut previous.diagnosis {
+                    diagnosis.interrupt();
+                }
+                previous.is_failing = true;
+                // Findings expire by when they were made. Without any, what counts is that
+                // the job was just tried in this state.
+                let diagnosis = previous.diagnosis.as_ref();
+                if diagnosis.is_none_or(|d| d.confirmed().next().is_none()) {
+                    previous.state = state;
+                    previous.at = now;
+                }
+                previous
+            }
+            (Err(_), None) => ScannedJob {
+                diagnosis: None,
+                is_failing: true,
+                state,
+                at: now,
+            },
+        };
+        self.scanned_jobs.insert(jid, scanned);
+    }
+
+    fn interrupt_scans(&mut self) {
+        for diagnosis in self
+            .scanned_jobs
+            .values_mut()
+            .filter_map(|scanned| scanned.diagnosis.as_mut())
+        {
+            diagnosis.interrupt();
+        }
     }
 
     /// What the poller should load for the current view and selection.
@@ -147,6 +281,10 @@ impl App {
                     let row = follow_selection(selected, &old, &new, |a, b| a == b);
                     self.cluster_table.select(row);
                 }
+                match &snapshot.nodes {
+                    Some(Ok(nodes)) => self.cluster_diagnosis.update(nodes, Instant::now()),
+                    _ => self.cluster_diagnosis.interrupt(Instant::now()),
+                }
                 let detail_row = self.detail_selection_after(&snapshot);
                 self.detail_table.select(detail_row);
                 // Only the Cluster view loads nodes; keeping the last list lets the
@@ -154,13 +292,60 @@ impl App {
                 if snapshot.nodes.is_none() {
                     snapshot.nodes = self.snapshot.as_mut().and_then(|s| s.nodes.take());
                 }
+                if snapshot.config.is_none() {
+                    snapshot.config = self.snapshot.as_mut().and_then(|s| s.config.take());
+                }
+                if let Some(watched) = watched_for(&self.view, Some(&snapshot)) {
+                    match &watched.loaded {
+                        Ok(job) => {
+                            self.diagnosis = Diagnosis::next(
+                                self.diagnosis.take(),
+                                job,
+                                &snapshot.cluster,
+                                Instant::now(),
+                            );
+                        }
+                        Err(_) => self.interrupt_diagnosis(),
+                    }
+                }
+                self.scanned_jobs
+                    .retain(|jid, _| snapshot.jobs.iter().any(|job| job.jid == *jid));
+                if !matches!(self.view, View::Jobs) {
+                    self.interrupt_scans();
+                }
+                // So that the list agrees with the job when it is closed again.
+                if let Some(diagnosis) = &self.diagnosis
+                    && let Some(watched) = watched_for(&self.view, Some(&snapshot))
+                    && let Ok(job) = &watched.loaded
+                {
+                    self.scanned_jobs.insert(
+                        diagnosis.jid.clone(),
+                        ScannedJob {
+                            diagnosis: Some(diagnosis.clone()),
+                            is_failing: false,
+                            state: job.detail.state.clone(),
+                            at: Instant::now(),
+                        },
+                    );
+                }
                 self.snapshot = Some(snapshot);
                 self.last_error = None;
                 self.last_update = Some(Instant::now());
             }
             // Keep the previous snapshot on screen: a transient REST failure should not
             // blank out the last known state while someone is diagnosing the cluster.
-            Err(error) => self.last_error = Some(error),
+            Err(error) => {
+                self.last_error = Some(error);
+                self.interrupt_diagnosis();
+                self.interrupt_scans();
+                self.cluster_diagnosis.interrupt(Instant::now());
+            }
+        }
+    }
+
+    fn interrupt_diagnosis(&mut self) {
+        if let Some(diagnosis) = &mut self.diagnosis {
+            diagnosis.interrupt();
         }
     }
 
@@ -174,6 +359,7 @@ impl App {
             JobSection::Vertices => (vertex_ids(old), vertex_ids(Some(new))),
             JobSection::Checkpoints => (checkpoint_ids(old), checkpoint_ids(Some(new))),
             JobSection::Exceptions => (exception_ids(old), exception_ids(Some(new))),
+            JobSection::Diagnosis => return selected,
         };
         // A failed refresh carries no rows; keep the selection for when data returns.
         if new_rows.is_empty() {
@@ -212,8 +398,8 @@ fn vertex_ids(watched: Option<&WatchedJob>) -> Vec<String> {
 
 fn checkpoint_ids(watched: Option<&WatchedJob>) -> Vec<String> {
     let history: &[CheckpointEntry] = match watched.map(|w| &w.loaded) {
-        Some(Ok(loaded)) => match &loaded.section {
-            SectionData::Checkpoints(Ok(checkpoints)) => &checkpoints.stats.history,
+        Some(Ok(loaded)) => match &loaded.checkpoints {
+            Some(Ok(checkpoints)) => &checkpoints.stats.history,
             _ => &[],
         },
         _ => &[],
@@ -224,8 +410,8 @@ fn checkpoint_ids(watched: Option<&WatchedJob>) -> Vec<String> {
 /// A failure has no id of its own; its time and task tell it apart from the others.
 fn exception_ids(watched: Option<&WatchedJob>) -> Vec<String> {
     let entries: &[ExceptionEntry] = match watched.map(|w| &w.loaded) {
-        Some(Ok(loaded)) => match &loaded.section {
-            SectionData::Exceptions(Ok(exceptions)) => &exceptions.history.entries,
+        Some(Ok(loaded)) => match &loaded.exceptions {
+            Some(Ok(exceptions)) => &exceptions.history.entries,
             _ => &[],
         },
         _ => &[],
@@ -258,6 +444,8 @@ fn main() -> anyhow::Result<()> {
     let interval = Duration::from_secs(args.interval);
     let client = Client::new(&args.url, interval.max(Duration::from_secs(5)));
     let (results, commands) = spawn_poller(client, interval);
+    let scan_client = Client::new(&args.url, interval.max(Duration::from_secs(5)));
+    let (scans, scan_targets) = scan::spawn_scanner(scan_client, interval);
     let (fetched, fetches) = node::spawn_fetcher(Client::new(&args.url, NODE_FETCH_TIMEOUT));
 
     let mut app = App {
@@ -271,6 +459,11 @@ fn main() -> anyhow::Result<()> {
         detail_table: TableState::default(),
         panel_scroll: 0,
         vertex_tab: VertexTab::Detail,
+        diagnosis: None,
+        cluster_diagnosis: ClusterDiagnosis::default(),
+        scanned_jobs: BTreeMap::new(),
+        scan_valid_for: SCAN_VALID_FOR.max(interval * 2),
+        lang: args.lang,
     };
 
     let mut terminal = ratatui::init();
@@ -279,6 +472,8 @@ fn main() -> anyhow::Result<()> {
         commands,
         fetched,
         fetches,
+        scans,
+        scan_targets,
     };
     let outcome = run(&mut terminal, &mut app, &channels, interval);
     ratatui::restore();
@@ -293,8 +488,11 @@ fn spawn_poller(
     let (command_tx, command_rx) = mpsc::channel();
     thread::spawn(move || {
         let mut focus = Focus::Overview;
+        let mut cache = JobCache::default();
         loop {
-            let result = client.snapshot(&focus).map_err(|e| format!("{e:#}"));
+            let result = client
+                .snapshot(&focus, &mut cache)
+                .map_err(|e| format!("{e:#}"));
             if result_tx.send(result).is_err() {
                 return;
             }
@@ -304,8 +502,9 @@ fn spawn_poller(
                 Err(RecvTimeoutError::Disconnected) => return,
             };
             for command in std::iter::once(first).chain(command_rx.try_iter()) {
-                if let PollerCommand::Focus(next) = command {
-                    focus = next;
+                match command {
+                    PollerCommand::Focus(next) => focus = next,
+                    PollerCommand::RefreshNow => cache.clear(),
                 }
             }
         }
@@ -318,6 +517,8 @@ struct Channels {
     commands: Sender<PollerCommand>,
     fetched: Receiver<Fetched>,
     fetches: Sender<FetchRequest>,
+    scans: Receiver<JobScan>,
+    scan_targets: Sender<Vec<ScanTarget>>,
 }
 
 fn run(
@@ -331,12 +532,20 @@ fn run(
         commands,
         fetched,
         fetches,
+        scans,
+        scan_targets,
     } = channels;
     // What the poller was last told to load; it starts on the overview by itself.
     let mut focus = Focus::Overview;
     loop {
         while let Ok(result) = results.try_recv() {
             app.apply(result);
+            if let Some(targets) = app.scan_targets() {
+                let _ = scan_targets.send(targets);
+            }
+        }
+        while let Ok(scan) = scans.try_recv() {
+            app.apply_scan(scan);
         }
         // Derived here and not where views change: a refresh can move the selection to
         // another vertex, and the first snapshot of a job is what names its vertices.
@@ -387,7 +596,10 @@ fn run(
                 let _ = commands.send(PollerCommand::RefreshNow);
             }
             (View::Jobs, KeyCode::Esc) => return Ok(()),
-            (View::Jobs, KeyCode::Tab) => app.view = View::Cluster,
+            (View::Jobs, KeyCode::Tab) => {
+                app.panel_scroll = 0;
+                app.view = View::Cluster;
+            }
             (
                 View::Cluster,
                 KeyCode::Tab
@@ -396,9 +608,13 @@ fn run(
                 | KeyCode::Left
                 | KeyCode::Char('h'),
             ) => app.view = View::Jobs,
-            (View::Cluster, KeyCode::Down | KeyCode::Char('j')) => app.cluster_table.select_next(),
+            (View::Cluster, KeyCode::Down | KeyCode::Char('j')) => {
+                app.cluster_table.select_next();
+                app.panel_scroll = 0;
+            }
             (View::Cluster, KeyCode::Up | KeyCode::Char('k')) => {
                 app.cluster_table.select_previous();
+                app.panel_scroll = 0;
             }
             (View::Cluster, KeyCode::Enter | KeyCode::Right | KeyCode::Char('l')) => {
                 if let Some(node) = app.selected_node() {
@@ -419,6 +635,20 @@ fn run(
                 View::JobDetail(_),
                 KeyCode::Esc | KeyCode::Backspace | KeyCode::Left | KeyCode::Char('h'),
             ) => app.view = View::Jobs,
+            (
+                View::JobDetail(Watch {
+                    section: JobSection::Diagnosis,
+                    ..
+                }),
+                KeyCode::Down | KeyCode::Char('j'),
+            ) => app.panel_scroll = app.panel_scroll.saturating_add(1),
+            (
+                View::JobDetail(Watch {
+                    section: JobSection::Diagnosis,
+                    ..
+                }),
+                KeyCode::Up | KeyCode::Char('k'),
+            ) => app.panel_scroll = app.panel_scroll.saturating_sub(1),
             (View::JobDetail(_), KeyCode::Down | KeyCode::Char('j')) => {
                 app.detail_table.select_next();
                 app.panel_scroll = 0;
@@ -427,10 +657,10 @@ fn run(
                 app.detail_table.select_previous();
                 app.panel_scroll = 0;
             }
-            (View::JobDetail(_), KeyCode::PageDown) => {
+            (View::JobDetail(_) | View::Cluster, KeyCode::PageDown) => {
                 app.panel_scroll = app.panel_scroll.saturating_add(PANEL_SCROLL_STEP);
             }
-            (View::JobDetail(_), KeyCode::PageUp) => {
+            (View::JobDetail(_) | View::Cluster, KeyCode::PageUp) => {
                 app.panel_scroll = app.panel_scroll.saturating_sub(PANEL_SCROLL_STEP);
             }
             (
@@ -443,17 +673,16 @@ fn run(
                 app.vertex_tab = app.vertex_tab.step(bracket == ']');
                 app.panel_scroll = 0;
             }
-            (
-                View::JobDetail(watch),
-                KeyCode::Tab | KeyCode::Char('1') | KeyCode::Char('2') | KeyCode::Char('3'),
-            ) => {
+            (View::JobDetail(watch), KeyCode::Tab | KeyCode::Char('1'..='4')) => {
                 let section = match (key.code, watch.section) {
                     (KeyCode::Char('1'), _) => JobSection::Vertices,
                     (KeyCode::Char('2'), _) => JobSection::Checkpoints,
                     (KeyCode::Char('3'), _) => JobSection::Exceptions,
+                    (KeyCode::Char('4'), _) => JobSection::Diagnosis,
                     (_, JobSection::Vertices) => JobSection::Checkpoints,
                     (_, JobSection::Checkpoints) => JobSection::Exceptions,
-                    (_, JobSection::Exceptions) => JobSection::Vertices,
+                    (_, JobSection::Exceptions) => JobSection::Diagnosis,
+                    (_, JobSection::Diagnosis) => JobSection::Vertices,
                 };
                 if section != watch.section {
                     let jid = watch.jid.clone();
@@ -467,7 +696,260 @@ fn run(
 
 #[cfg(test)]
 mod tests {
-    use super::follow_selection;
+    use super::*;
+    use crate::api::{ClusterNodes, ClusterOverview, TaskManager};
+    use crate::diagnosis::NodeProblem;
+
+    fn app() -> App {
+        App {
+            url: String::new(),
+            view: View::Cluster,
+            snapshot: None,
+            last_error: None,
+            last_update: None,
+            table: TableState::default(),
+            cluster_table: TableState::default(),
+            detail_table: TableState::default(),
+            panel_scroll: 0,
+            vertex_tab: VertexTab::Detail,
+            diagnosis: None,
+            cluster_diagnosis: ClusterDiagnosis::default(),
+            scanned_jobs: BTreeMap::new(),
+            scan_valid_for: SCAN_VALID_FOR,
+            lang: Lang::En,
+        }
+    }
+
+    fn snapshot(taskmanagers: Option<&[&str]>, watched: Option<(Watch, &str)>) -> Snapshot {
+        Snapshot {
+            cluster: ClusterOverview::default(),
+            jobs: Vec::new(),
+            watched: watched.map(|(watch, state)| WatchedJob {
+                loaded: Ok(api::LoadedJob {
+                    detail: api::JobDetail {
+                        jid: watch.jid.clone(),
+                        state: state.into(),
+                        ..Default::default()
+                    },
+                    panel: None,
+                    checkpoints: None,
+                    exceptions: None,
+                }),
+                watch,
+            }),
+            nodes: taskmanagers.map(|ids| {
+                Ok(ClusterNodes {
+                    jobmanager: None,
+                    taskmanagers: ids
+                        .iter()
+                        .map(|id| TaskManager {
+                            id: (*id).into(),
+                            ..Default::default()
+                        })
+                        .collect(),
+                })
+            }),
+            config: None,
+        }
+    }
+
+    #[test]
+    fn notices_a_taskmanager_lost_while_another_view_was_open() {
+        let mut app = app();
+        app.apply(Ok(snapshot(Some(&["a", "b"]), None)));
+        app.apply(Ok(snapshot(None, None)));
+        app.apply(Err("timed out".into()));
+        assert_eq!(app.cluster_diagnosis.confirmed().count(), 0);
+
+        app.apply(Ok(snapshot(Some(&["a"]), None)));
+        let lost: Vec<_> = app.cluster_diagnosis.confirmed().collect();
+        assert!(
+            matches!(&lost[..], [f] if matches!(&f.problem, NodeProblem::TaskManagerLost { id, .. } if id == "b")),
+            "{lost:?}"
+        );
+    }
+
+    fn listed(jobs: &[(&str, &str)]) -> Snapshot {
+        let mut listed = snapshot(None, None);
+        listed.jobs = jobs
+            .iter()
+            .map(|(jid, state)| Job {
+                jid: (*jid).into(),
+                state: (*state).into(),
+                ..Default::default()
+            })
+            .collect();
+        listed
+    }
+
+    fn watch(jid: &str) -> Watch {
+        Watch {
+            jid: jid.into(),
+            section: JobSection::Vertices,
+        }
+    }
+
+    fn scan(jid: &str, state: &str, exception: Option<&str>) -> JobScan {
+        let watched = snapshot(None, Some((watch(jid), state))).watched.unwrap();
+        let mut loaded = watched.loaded;
+        if let (Ok(job), Some(stacktrace)) = (&mut loaded, exception) {
+            let entry = ExceptionEntry {
+                stacktrace: stacktrace.into(),
+                ..Default::default()
+            };
+            let mut exceptions = api::Exceptions::default();
+            exceptions.history.entries.push(entry);
+            job.exceptions = Some(Ok(exceptions.into()));
+        }
+        let target = ScanTarget {
+            jid: jid.into(),
+            state: state.into(),
+        };
+        JobScan { target, loaded }
+    }
+
+    fn findings(app: &App, row: usize) -> Option<usize> {
+        let scan = app.scan_of(&app.snapshot.as_ref()?.jobs[row])?;
+        Some(scan.diagnosis.as_ref()?.confirmed().count())
+    }
+
+    fn app_with_jobs(jobs: &[(&str, &str)]) -> App {
+        let mut app = app();
+        app.view = View::Jobs;
+        app.apply(Ok(listed(jobs)));
+        app
+    }
+
+    #[test]
+    fn scans_the_jobs_worth_diagnosing_while_the_list_is_open() {
+        let mut app = app_with_jobs(&[("a", "RUNNING"), ("b", "FAILED"), ("c", "FINISHED")]);
+        let targets = app.scan_targets().unwrap().into_iter().map(|t| t.jid);
+        assert_eq!(targets.collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!(findings(&app, 0), None);
+
+        app.apply_scan(scan("a", "RUNNING", None));
+        assert_eq!(findings(&app, 0), Some(0));
+
+        app.open(watch("a"));
+        assert!(app.diagnosis.is_some(), "continues from the scan");
+        assert!(app.scan_targets().is_none());
+
+        app.apply(Ok(listed(&[])));
+        assert!(app.scanned_jobs.is_empty(), "the jobs are gone");
+    }
+
+    #[test]
+    fn a_state_change_voids_an_all_clear_but_not_a_finding() {
+        let mut app = app_with_jobs(&[("a", "RUNNING"), ("b", "RUNNING")]);
+        app.apply_scan(scan("a", "RUNNING", None));
+        app.apply_scan(scan("b", "RUNNING", Some("x.Bad: record")));
+
+        app.apply(Ok(listed(&[("a", "FAILED"), ("b", "RESTARTING")])));
+
+        assert_eq!(findings(&app, 0), None);
+        assert_eq!(findings(&app, 1), Some(1));
+    }
+
+    #[test]
+    fn a_failed_scan_keeps_what_was_found_before() {
+        let mut app = app_with_jobs(&[("a", "RUNNING"), ("b", "RUNNING")]);
+        app.apply_scan(scan("a", "RUNNING", Some("x.Bad: record")));
+        for jid in ["a", "b"] {
+            app.apply_scan(JobScan {
+                loaded: Err("timed out".into()),
+                ..scan(jid, "RUNNING", None)
+            });
+        }
+
+        assert_eq!(findings(&app, 0), Some(1));
+        assert!(app.scanned_jobs.values().all(|scan| scan.is_failing));
+        assert!(app.scanned_jobs["b"].diagnosis.is_none());
+    }
+
+    #[test]
+    fn a_job_that_cannot_be_loaded_is_not_shown_as_unchecked() {
+        let mut app = app_with_jobs(&[("a", "RUNNING")]);
+        app.apply_scan(scan("a", "RUNNING", None));
+        app.apply(Ok(listed(&[("a", "RESTARTING")])));
+        app.apply_scan(JobScan {
+            loaded: Err("500".into()),
+            ..scan("a", "RESTARTING", None)
+        });
+
+        let job = &app.snapshot.as_ref().unwrap().jobs[0];
+        assert!(app.scan_of(job).unwrap().is_failing);
+    }
+
+    #[test]
+    fn a_scan_expires_unless_the_job_failed_for_good() {
+        let mut app = app_with_jobs(&[("a", "RUNNING"), ("b", "FAILED")]);
+        for (jid, state) in [("a", "RUNNING"), ("b", "FAILED")] {
+            app.apply_scan(scan(jid, state, Some("x.Bad: record")));
+        }
+        app.scan_valid_for = Duration::ZERO;
+
+        assert_eq!(findings(&app, 0), None);
+        assert_eq!(findings(&app, 1), Some(1));
+    }
+
+    #[test]
+    fn an_unreadable_exception_list_does_not_erase_a_failure() {
+        let jobs = [("a", "FAILED")];
+        let mut app = app_with_jobs(&jobs);
+        app.apply_scan(scan("a", "FAILED", Some("x.Bad: record")));
+        app.open(watch("a"));
+
+        let mut loaded = scan("a", "FAILED", None).loaded;
+        loaded.as_mut().unwrap().exceptions = Some(Err("timed out".into()));
+        let mut opened = listed(&jobs);
+        opened.watched = Some(WatchedJob {
+            watch: watch("a"),
+            loaded,
+        });
+        app.apply(Ok(opened));
+        app.view = View::Jobs;
+
+        assert_eq!(findings(&app, 0), Some(1));
+    }
+
+    #[test]
+    fn the_list_agrees_with_a_job_that_was_open() {
+        let jobs = [("a", "RUNNING")];
+        let mut app = app_with_jobs(&jobs);
+        app.apply_scan(scan("a", "RUNNING", None));
+        app.open(watch("a"));
+
+        let mut opened = listed(&jobs);
+        opened.watched = Some(WatchedJob {
+            watch: watch("a"),
+            loaded: scan("a", "RUNNING", Some("x.Bad: record")).loaded,
+        });
+        app.apply(Ok(opened));
+        app.view = View::Jobs;
+
+        assert_eq!(findings(&app, 0), Some(1));
+    }
+
+    #[test]
+    fn keeps_the_diagnosis_across_sections_but_not_across_jobs() {
+        let watch = |jid: &str, section| Watch {
+            jid: jid.into(),
+            section,
+        };
+        let mut app = app();
+        let vertices = watch("a", JobSection::Vertices);
+        app.open(vertices.clone());
+        app.apply(Ok(snapshot(None, Some((vertices.clone(), "RUNNING")))));
+        assert!(app.diagnosis.is_some());
+
+        app.open(watch("a", JobSection::Diagnosis));
+        app.apply(Ok(snapshot(None, Some((vertices.clone(), "RUNNING")))));
+        assert!(app.diagnosis.is_some());
+
+        app.open(watch("b", JobSection::Vertices));
+        app.apply(Ok(snapshot(None, Some((vertices, "RUNNING")))));
+        assert!(app.diagnosis.is_none(), "a late snapshot of the old job");
+    }
 
     #[test]
     fn follows_the_same_item_and_falls_back_to_the_same_row() {
