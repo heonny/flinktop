@@ -61,7 +61,8 @@ jobs:
         run: |
           name="flinktop-$TAG-$TARGET"
           mkdir -p "dist/$name"
-          cp README.md LICENSE "dist/$name/"
+          # The guides go along because an air-gapped server cannot open them online.
+          cp README.md README.ko.md GUIDE.md GUIDE.ko.md CHANGELOG.md LICENSE "dist/$name/"
           cd dist
           if [[ "$TARGET" == *windows* ]]; then
             cp "../target/$TARGET/release/flinktop.exe" "$name/"
