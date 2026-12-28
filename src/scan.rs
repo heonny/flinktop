@@ -1,15 +1,16 @@
-//! Diagnoses the jobs of the Jobs view in the background.
+//! Reads what the diagnosis of all jobs and nodes needs, in the background.
 //!
 //! Every job costs a request per vertex and four more. On a fast network that is a few
-//! milliseconds, but at a 30 ms round trip 30 jobs of 4 vertices took 7.6 s, so this has a
-//! thread of its own, where it cannot hold up the refresh of the open view.
+//! milliseconds, but at a 30 ms round trip 30 jobs of 4 vertices took 7.6 s, so this has
+//! threads of its own, where it cannot hold up the refresh of the open view.
 
 use std::collections::BTreeMap;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::api::{Client, LoadedJob};
+use crate::api::{Client, ClusterNodes, LoadedJob};
+use crate::diagnosis::is_measured;
 
 /// Flink refreshes the metrics behind its REST API every 10 s by default.
 const SCAN_EVERY: Duration = Duration::from_secs(10);
@@ -17,6 +18,9 @@ const SCAN_EVERY: Duration = Duration::from_secs(10);
 /// The scan may take this share of the refresh interval; jobs left over come first in the
 /// next round.
 const SHARE_OF_INTERVAL: u32 = 4;
+
+/// The first round may take longer, as the start screen waits for it.
+pub const FIRST_ROUND: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScanTarget {
@@ -34,14 +38,17 @@ struct Scanned {
     at: Instant,
     /// Nothing about the job can change any more.
     is_final: bool,
+    /// Flink had not collected its metrics yet.
+    lacked_metrics: bool,
 }
 
 #[derive(Default)]
 struct Schedule(BTreeMap<String, Scanned>);
 
 impl Schedule {
-    /// New jobs first, then the ones scanned longest ago. A job that changed state is due
-    /// at once but gets no precedence: jobs that keep restarting would hold up the rest.
+    /// New jobs first, of these the ones that are down, then the ones scanned longest ago.
+    /// A job that changed state is due at once but gets no precedence: jobs that keep
+    /// restarting would hold up the rest.
     fn due(&mut self, targets: Vec<ScanTarget>, now: Instant) -> Vec<ScanTarget> {
         self.0
             .retain(|jid, _| targets.iter().any(|target| target.jid == *jid));
@@ -50,11 +57,15 @@ impl Schedule {
             .filter(|target| {
                 self.0.get(&target.jid).is_none_or(|scanned| {
                     scanned.state != target.state
+                        || scanned.lacked_metrics
                         || (!scanned.is_final && now.duration_since(scanned.at) >= SCAN_EVERY)
                 })
             })
             .collect();
-        due.sort_by_key(|target| self.0.get(&target.jid).map(|scanned| scanned.at));
+        due.sort_by_key(|target| {
+            let at = self.0.get(&target.jid).map(|scanned| scanned.at);
+            (at, target.state == "RUNNING")
+        });
         due
     }
 
@@ -80,7 +91,15 @@ impl Schedule {
                 && loaded
                     .as_ref()
                     .is_ok_and(|job| matches!(job.exceptions, Some(Ok(_))));
+            // Once only: of some vertices Flink never reports the load. One that is down has none.
+            let lacked_metrics = !self.0.contains_key(&target.jid)
+                && loaded
+                    .as_ref()
+                    .is_ok_and(|job| job.detail.state == "RUNNING" && !is_measured(&job.detail));
             self.record(target.clone(), is_final, Instant::now());
+            if let Some(scanned) = self.0.get_mut(&target.jid) {
+                scanned.lacked_metrics = lacked_metrics;
+            }
             Some(JobScan { target, loaded })
         })
     }
@@ -92,13 +111,13 @@ impl Schedule {
                 state: target.state,
                 at,
                 is_final,
+                lacked_metrics: false,
             },
         );
     }
 }
 
-/// Send the jobs worth diagnosing at every refresh of the Jobs view; without that the
-/// thread rests.
+/// Send the jobs worth diagnosing at every refresh; without that the thread rests.
 pub fn spawn_scanner(
     client: Client,
     interval: Duration,
@@ -109,7 +128,10 @@ pub fn spawn_scanner(
         let mut schedule = Schedule::default();
         while let Ok(targets) = target_rx.recv() {
             let targets = target_rx.try_iter().last().unwrap_or(targets);
-            let budget = interval / SHARE_OF_INTERVAL;
+            let budget = match schedule.0.is_empty() {
+                true => FIRST_ROUND,
+                false => interval / SHARE_OF_INTERVAL,
+            };
             for scan in schedule.round(targets, budget, |jid| client.scan_job(jid)) {
                 if scan_tx.send(scan).is_err() {
                     return;
@@ -118,6 +140,45 @@ pub fn spawn_scanner(
         }
     });
     (scan_rx, target_tx)
+}
+
+pub struct NodeScan {
+    pub started: Instant,
+    pub loaded: Result<ClusterNodes, String>,
+}
+
+/// Send something at every refresh; the thread decides whether it is time to read the nodes
+/// again. They take a request each and two more.
+pub fn spawn_node_scanner(client: Client) -> (Receiver<NodeScan>, Sender<()>) {
+    let (scan_tx, scan_rx) = mpsc::channel();
+    let (request_tx, request_rx) = mpsc::channel::<()>();
+    thread::spawn(move || {
+        let mut rounds = 0;
+        let mut rests_until = Instant::now();
+        while request_rx.recv().is_ok() {
+            while request_rx.try_recv().is_ok() {}
+            if Instant::now() < rests_until {
+                continue;
+            }
+            let started = Instant::now();
+            let loaded = client.nodes();
+            rounds += 1;
+            rests_until = started + node_rest(rounds, started.elapsed());
+            if scan_tx.send(NodeScan { started, loaded }).is_err() {
+                return;
+            }
+        }
+    });
+    (scan_rx, request_tx)
+}
+
+/// From the start of one round to the start of the next. The second follows at once: Flink
+/// collects metrics only once asked, so the first lacks them.
+fn node_rest(rounds: u32, took: Duration) -> Duration {
+    match rounds {
+        1 => Duration::ZERO,
+        _ => SCAN_EVERY.max(took * SHARE_OF_INTERVAL),
+    }
 }
 
 #[cfg(test)]
@@ -158,6 +219,36 @@ mod tests {
             .collect();
 
         assert_eq!(due, ["new", "oldest", "old", "changed"]);
+
+        let new = vec![target("runs", "RUNNING"), target("down", "RESTARTING")];
+        let due = Schedule::default().due(new, at(20));
+        assert_eq!(due[0].jid, "down");
+    }
+
+    #[test]
+    fn a_job_without_metrics_is_looked_at_once_more_at_once() {
+        let mut schedule = Schedule::default();
+        let without_metrics = |_: &str| {
+            let mut loaded = loaded();
+            loaded.detail.state = "RUNNING".into();
+            loaded.detail.vertices.push(crate::api::Vertex {
+                status: "RUNNING".into(),
+                ..Default::default()
+            });
+            Ok(loaded)
+        };
+        let budget = Duration::from_secs(60);
+        assert_eq!(scanned(&mut schedule, budget, without_metrics).len(), 3);
+        assert_eq!(scanned(&mut schedule, budget, without_metrics).len(), 3);
+        assert!(scanned(&mut schedule, budget, without_metrics).is_empty());
+    }
+
+    #[test]
+    fn nodes_are_read_twice_at_the_start_and_then_take_a_quarter_of_the_time() {
+        let secs = Duration::from_secs;
+        assert_eq!(node_rest(1, secs(1)), Duration::ZERO);
+        assert_eq!(node_rest(2, secs(1)), SCAN_EVERY);
+        assert_eq!(node_rest(9, secs(5)), secs(20));
     }
 
     fn scanned(

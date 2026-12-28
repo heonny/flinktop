@@ -103,5 +103,10 @@ press Escape
 expect "cluster again" 'JobManager and TaskManagers'
 press j Enter 5
 expect "TaskManager metrics" 'Segments +[0-9]'
+press Escape Tab
+# It takes half a minute to tell that every node responds.
+expect "analysis" 'No problem found\.'
+press BTab BTab
+expect "back to the jobs" 'Jobs \([0-9]+\)'
 press q
 expect "quit" '^HAS QUIT'

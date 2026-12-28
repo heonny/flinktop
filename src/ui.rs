@@ -1,5 +1,6 @@
 mod actions;
 mod advice;
+mod analysis;
 mod checkpoint_detail;
 mod checkpoints;
 mod clock;
@@ -13,6 +14,7 @@ mod graph;
 mod job;
 mod metrics;
 mod node;
+mod start;
 mod vertex;
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -23,6 +25,7 @@ use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Row, Table, TableState, Tabs, Wrap};
 
+use crate::analysis::Analysis;
 use crate::api::{
     ClusterConfig, ClusterOverview, Job, JobDetail, JobSection, LoadedPanel, Snapshot, Vertex,
     VertexTab, Watch, WatchedJob,
@@ -54,6 +57,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         (Some(target), Some(desk)) => desk.shown_for(target),
         _ => [None, None],
     };
+    if app.started.is_some() || app.snapshot.is_none() {
+        start::render(frame, body, app);
+        frame.render_widget(status_line(app), status);
+        return;
+    }
     let mut body = body;
     for report in reports.into_iter().flatten() {
         let (report, rows) = actions::report(report, body.width);
@@ -69,9 +77,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         return;
     }
     match (&app.view, &app.snapshot) {
-        (_, None) => frame.render_widget(placeholder(app), body),
+        (_, None) => unreachable!("the start screen is drawn above"),
         (View::Jobs, Some(snapshot)) => {
-            let content = cluster_tabs(frame, body, 0);
+            let content = cluster_tabs(frame, body, 0, &app.analysis);
             let [line_area, table_area] =
                 Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(content);
             if let Some(job) = app.selected_job() {
@@ -89,7 +97,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         }
         (View::Cluster, Some(snapshot)) => {
             let config = loaded_config(snapshot);
-            let content = cluster_tabs(frame, body, 1);
+            let content = cluster_tabs(frame, body, 1, &app.analysis);
             match &snapshot.nodes {
                 Some(Ok(nodes)) => cluster::render(
                     frame,
@@ -106,6 +114,17 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 ),
                 None => frame.render_widget(message("Loading the cluster..."), content),
             }
+        }
+        (View::Analysis, Some(_)) => {
+            let content = cluster_tabs(frame, body, 2, &app.analysis);
+            analysis::render(
+                frame,
+                content,
+                &app.analysis,
+                app.lang,
+                &mut app.analysis_table,
+                &mut app.panel_scroll,
+            );
         }
         (View::JobDetail(watch), Some(snapshot)) => match watched_for(&app.view, Some(snapshot)) {
             Some(watched) => render_job_detail(
@@ -145,14 +164,18 @@ fn loaded_config(snapshot: &Snapshot) -> Option<&ClusterConfig> {
     snapshot.config.as_deref()
 }
 
-/// Tabs over the two cluster-wide views; returns the area left for the selected one.
-fn cluster_tabs(frame: &mut Frame, area: Rect, selected: usize) -> Rect {
+/// Tabs over the cluster-wide views; returns the area left for the selected one.
+fn cluster_tabs(frame: &mut Frame, area: Rect, selected: usize, analysis: &Analysis) -> Rect {
     let [tabs, content] =
         Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
     frame.render_widget(
-        Tabs::new([" Jobs ", " Cluster "])
-            .select(selected)
-            .highlight_style(Style::new().add_modifier(Modifier::REVERSED)),
+        Tabs::new([
+            Line::from(" Jobs "),
+            Line::from(" Cluster "),
+            analysis::tab_title(analysis),
+        ])
+        .select(selected)
+        .highlight_style(Style::new().add_modifier(Modifier::REVERSED)),
         tabs,
     );
     content
@@ -607,22 +630,15 @@ fn ellipsize(span: Span<'_>, width: usize) -> Span<'_> {
     Span::styled(format!("{}…", &span.content[..end]), span.style)
 }
 
-fn placeholder(app: &App) -> Paragraph<'_> {
-    let text = match &app.last_error {
-        Some(_) => "Could not reach the JobManager. Retrying...",
-        None => "Connecting...",
-    };
-    Paragraph::new(text).block(Block::bordered().title(" Jobs "))
-}
-
 fn status_line(app: &App) -> Line<'_> {
     if app.desk.as_ref().is_some_and(|desk| desk.is_quitting) {
         let text = " An action is not over; quitting does not stop it. q again to quit ";
         return Line::from(text.yellow().bold());
     }
     let keys = match &app.view {
-        View::Jobs => " q quit  j/k move  enter open  tab cluster  r refresh ",
-        View::Cluster => " esc back  tab jobs  j/k move  enter logs  pgup/pgdn panel  q quit  r refresh ",
+        View::Jobs => " q quit  j/k move  enter open  tab next view  r refresh ",
+        View::Cluster => " esc back  tab next view  j/k move  enter logs  pgup/pgdn panel  q quit  r refresh ",
+        View::Analysis => " esc back  tab next view  j/k move  enter more  pgup/pgdn panel  q quit  r refresh ",
         View::Node(view) => match view.body {
             NodeBody::Files(..) => " esc back  tab/number tab  j/k move  enter open  r reload  q quit ",
             NodeBody::Text { .. } if view.tab.can_follow() => {

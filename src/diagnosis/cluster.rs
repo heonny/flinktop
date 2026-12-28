@@ -1,9 +1,10 @@
-//! Findings about the JobManager and TaskManagers, from what the Cluster view loads.
+//! Findings about the JobManager and TaskManagers, from what the Cluster view and the
+//! background scan load.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use super::{Observed, Problem, Severity, observe, start_waits_over};
+use super::{Observed, Problem, Severity, observe, start_waits_over, waiting};
 use crate::api::{ClusterNodes, JvmLoad, Node};
 
 /// A single sample can show a full heap just before a collection; one that is this full in
@@ -176,7 +177,7 @@ impl ClusterDiagnosis {
             .retain(|_, since| now.duration_since(*since) < LOST_SHOWN_FOR);
     }
 
-    /// For a time without data: the Cluster view was closed, or a refresh failed. Which
+    /// For a time without data, as when a refresh failed. Which
     /// TaskManagers existed is kept, so one that disappeared meanwhile is still noticed.
     pub fn interrupt(&mut self, now: Instant) {
         start_waits_over(&mut self.observed);
@@ -199,6 +200,10 @@ impl ClusterDiagnosis {
             .iter()
             .filter(|o| !o.confirmed)
             .map(|o| &o.finding)
+    }
+
+    pub fn waiting(&self, now: Instant) -> impl Iterator<Item = (&NodeFinding, Duration)> {
+        waiting(&self.observed, now)
     }
 
     pub fn of_node<'a>(&'a self, node: &'a Node) -> impl Iterator<Item = &'a NodeFinding> {

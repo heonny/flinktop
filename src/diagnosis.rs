@@ -191,6 +191,24 @@ fn observe<F: Problem>(
     observed
 }
 
+impl<F: Problem> Observed<F> {
+    fn wait(&self, now: Instant) -> Duration {
+        let lasted = self.since.map_or(Duration::ZERO, |s| now.duration_since(s));
+        self.finding.confirm_after().saturating_sub(lasted)
+    }
+}
+
+/// The unconfirmed ones, and how much longer each has to last.
+fn waiting<F: Problem>(
+    observed: &[Observed<F>],
+    now: Instant,
+) -> impl Iterator<Item = (&F, Duration)> {
+    observed
+        .iter()
+        .filter(|o| !o.confirmed)
+        .map(move |o| (&o.finding, o.wait(now)))
+}
+
 fn start_waits_over<F>(observed: &mut [Observed<F>]) {
     for o in observed.iter_mut().filter(|o| !o.confirmed) {
         o.since = None;
@@ -269,10 +287,17 @@ impl Diagnosis {
 
     /// Whether something could not be judged.
     pub fn has_gaps(&self) -> bool {
+        self.has_unread_parts() || self.cause_unknown
+    }
+
+    pub fn has_unread_parts(&self) -> bool {
         !self.unmeasured.is_empty()
             || self.checkpoint_error.is_some()
             || self.exception_error.is_some()
-            || self.cause_unknown
+    }
+
+    pub fn waiting(&self, now: Instant) -> impl Iterator<Item = (&Finding, Duration)> {
+        waiting(&self.observed, now)
     }
 
     /// Starts the wait of unconfirmed findings over, for a refresh that failed.
@@ -345,6 +370,12 @@ fn backpressure(vertex: &Vertex) -> Option<f64> {
 
 fn is_running(vertex: &Vertex) -> bool {
     vertex.status == "RUNNING"
+}
+
+/// Whether Flink reported the load of every running vertex. It collects metrics only once
+/// asked, so the first answer about a job can lack them.
+pub fn is_measured(detail: &JobDetail) -> bool {
+    unmeasured(detail).is_empty()
 }
 
 /// Vertices that could hide a problem. Flink cannot measure the busy time of some

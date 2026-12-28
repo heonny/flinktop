@@ -742,17 +742,7 @@ impl Client {
             Focus::Job(watch, panel) => Some(self.watched_job(watch, panel.as_ref(), cache)),
             _ => None,
         };
-        let nodes = (focus == &Focus::Cluster).then(|| {
-            self.taskmanagers()
-                .map(|taskmanagers| ClusterNodes {
-                    jobmanager: self
-                        .get::<Vec<Metric>>(&format!("/jobmanager/metrics?{JVM_METRICS_QUERY}"))
-                        .ok()
-                        .map(JvmLoad::from),
-                    taskmanagers,
-                })
-                .map_err(|e| format!("{e:#}"))
-        });
+        let nodes = (focus == &Focus::Cluster).then(|| self.nodes());
         let config = (focus != &Focus::Overview)
             .then(|| {
                 cache
@@ -767,6 +757,18 @@ impl Client {
             nodes,
             config,
         })
+    }
+
+    pub fn nodes(&self) -> Result<ClusterNodes, String> {
+        self.taskmanagers()
+            .map(|taskmanagers| ClusterNodes {
+                jobmanager: self
+                    .get::<Vec<Metric>>(&format!("/jobmanager/metrics?{JVM_METRICS_QUERY}"))
+                    .ok()
+                    .map(JvmLoad::from),
+                taskmanagers,
+            })
+            .map_err(|e| format!("{e:#}"))
     }
 
     /// Each part is read on its own, so that one failing endpoint does not hide the other.

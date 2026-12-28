@@ -230,14 +230,23 @@ fn push_details(
         .map(|setting| setting.text(current, lang))
         .collect();
     let groups = [
-        (labels.evidence, &advice.evidence),
-        (labels.actions, &numbered),
-        (labels.settings, &settings),
+        (labels.evidence, advice.evidence.clone()),
+        (labels.actions, numbered),
+        (labels.settings, settings),
     ];
+    push_groups(lines, &groups, width);
+}
+
+/// Labels on the left, and beside each its items, wrapped.
+pub fn push_groups(
+    lines: &mut Vec<Line<'static>>,
+    groups: &[(&'static str, Vec<String>)],
+    width: usize,
+) {
     let label_width = groups.iter().map(|(l, _)| l.width()).max().unwrap_or(0);
     let text_start = INDENT + label_width + LABEL_GAP;
     for (label, items) in groups {
-        let mut label = Some(label);
+        let mut label = Some(*label);
         for row in items
             .iter()
             .flat_map(|item| wrap_words(item, width.saturating_sub(text_start)))

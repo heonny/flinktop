@@ -3,9 +3,11 @@
 
 mod cluster;
 mod failures;
+mod plain;
 mod settings;
 
 pub use cluster::advice as node_advice;
+pub use plain::{plain, plain_labels};
 pub use settings::{Current, Setting};
 
 use settings::option;
