@@ -145,6 +145,7 @@ it stays `unknown`.
 |---|---|
 | `j` / `↓`, `k` / `↑` | Move selection |
 | `Enter` / `l` / `→` | Open the selected job, problem, checkpoint, node or log file |
+| `a` | In the Analysis view, look for the cause of the selected problem |
 | `Tab` | Switch between the Jobs, Cluster and Analysis views, a job's sections, or a node's tabs |
 | `Shift+Tab` | Go to the previous view, or the previous section of a job |
 | `1` to `7` | Jump to a job's section or a node's tab by number |
@@ -224,6 +225,23 @@ and `…` until everything has been checked: a bottleneck has to last 20 seconds
 and a full heap 60. `?` means that nothing was found, but not everything could be read. Of the time
 before it started, flinktop knows what Flink still remembers: failures, failed checkpoints and
 failed jobs, but not a TaskManager that is gone.
+
+`a` in the Analysis view looks for the cause of the selected problem where that takes longer. The
+status line offers it when there is something to look at:
+
+| Problem | What flinktop reads |
+|---|---|
+| The job fails, or a TaskManager is lost or silent | The logs of the JobManager and of that TaskManager, of the 2 minutes before, and while it is silent |
+| Checkpoints fail | The JobManager's log, which has the reason that Flink's own pages leave out |
+| A vertex cannot keep up | What the thread of its busiest subtask is doing, in 5 looks over a second or two |
+
+It shows each step, with a bar where the size is known. `Esc` stops it, what was found is kept
+for a minute, and `a` looks again. A whole log is read each time, as Flink serves no parts of
+it. Of a log larger than 16 MB only the end is searched. Flink can show neither the log of a
+TaskManager that is gone nor one that is only written to the console, and flinktop finds the
+time only in the log format that Flink ships with. The log of the JobManager is about all jobs,
+so only lines that name the job or the TaskManager count as a likely cause. When a TaskManager
+was lost is taken from the clock of the machine that flinktop runs on.
 
 **In a job**, the line under its name states the most severe problem. The Vertices section
 marks a bottleneck with `●`, and the Diagnosis section, on `4`, lists every finding. It

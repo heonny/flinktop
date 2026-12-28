@@ -169,12 +169,9 @@ says so soon after it starts, to someone who does not know Flink well.
   failed checkpoints and failed jobs, so these need no waiting. flinktop does not run in the
   background, so it cannot know of a TaskManager lost before the start unless a job failed over it.
 - **It says what it does not know yet,** and never that all is well before everything is checked.
-
-Next:
-
-- **What costs more runs on request,** for the chosen problem: searching logs around a failure, or
-  reading a thread dump. It shows each step, a progress bar where the size is known, and the time
-  spent where it is not. `Esc` stops waiting for it and keeps what was found.
+- **What costs more runs on request,** with `a`, for the chosen problem: searching the logs around a
+  failure, or looking at what the busiest subtask is doing. It shows each step, a progress bar where
+  the size is known, and the time spent. `Esc` stops it and keeps what was found.
 
 ## To 1.0.0
 

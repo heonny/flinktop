@@ -10,8 +10,15 @@ options.
 
 - An Analysis view, after Jobs and Cluster: the problems of all jobs and nodes, the most severe
   first, with what each means for the job and what to do first. Its name shows how many there are.
+- `a` in the Analysis view looks for the cause of a problem in the logs around it, or in what the
+  busiest subtask is doing, and shows how far it is. `Esc` stops it.
 - A start screen with the progress of the first checks, for 3 seconds at the most. Any key skips it.
 - `Shift+Tab` goes to the previous view.
+
+### Fixed
+
+- A user name and password in `--url` no longer show in errors about logs, thread dumps and flame
+  graphs.
 
 ### Changed
 
