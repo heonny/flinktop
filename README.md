@@ -112,6 +112,7 @@ restarts. The question says so for such a job.
 | `j` / `↓`, `k` / `↑` | Move selection |
 | `Enter` / `l` / `→` | Open the selected job, checkpoint, node or log file |
 | `Tab` | Switch between the Jobs and Cluster views, a job's sections, or a node's tabs |
+| `Shift+Tab` | Go to the previous section of a job |
 | `1` to `7` | Jump to a job's section or a node's tab by number |
 | `[` / `]` | Switch the tab of the panel under the vertex table, or the page of the Checkpoints and Job sections |
 | `PageUp` / `PageDown` | Scroll the panel under a table, the Diagnosis section, or a page of text |

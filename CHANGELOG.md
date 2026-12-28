@@ -4,6 +4,12 @@ What changed for users in each release. Versions follow
 [Semantic Versioning](https://semver.org/); before 1.0, a minor release may change keys or
 options.
 
+## Unreleased
+
+### Added
+
+- `Shift+Tab` in a job goes to the previous section.
+
 ## 0.9.0 - 2026-12-26
 
 ### Added

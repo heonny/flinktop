@@ -102,6 +102,7 @@ flinktop --url http://jobmanager:8081 --allow-actions
 | `j` / `↓`, `k` / `↑` | 선택 이동 |
 | `Enter` / `l` / `→` | 선택한 job, 체크포인트, 노드, log 파일 열기 |
 | `Tab` | Jobs와 Cluster 화면, job의 절, 노드의 탭 사이 전환 |
+| `Shift+Tab` | job의 이전 절로 이동 |
 | `1`부터 `7` | 번호로 job의 절이나 노드의 탭으로 바로 이동 |
 | `[` / `]` | vertex 표 아래 패널의 탭 전환, 또는 Checkpoints와 Job 절의 페이지 전환 |
 | `PageUp` / `PageDown` | 표 아래 패널이나 Diagnosis 절 스크롤, 또는 텍스트 한 페이지 이동 |

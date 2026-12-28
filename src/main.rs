@@ -569,6 +569,20 @@ fn step_job_page(page: JobSection, forward: bool) -> JobSection {
     PAGES[(index + step) % PAGES.len()]
 }
 
+/// The job's sections in the order Tab walks them. A page opened inside a section
+/// counts as that section.
+fn step_section(section: JobSection, forward: bool) -> JobSection {
+    use JobSection::*;
+    let (previous, next) = match section {
+        Vertices => (Configuration, Checkpoints),
+        Checkpoints | CheckpointDetail(_) => (Vertices, Exceptions),
+        Exceptions => (Checkpoints, Diagnosis),
+        Diagnosis => (Exceptions, Configuration),
+        Configuration | Accumulators | Graph | Skew => (Diagnosis, Vertices),
+    };
+    if forward { next } else { previous }
+}
+
 fn cluster_ids(snapshot: &Snapshot) -> Vec<Option<String>> {
     match &snapshot.nodes {
         Some(Ok(nodes)) => cluster_row_ids(nodes),
@@ -1051,7 +1065,10 @@ fn run(
                 app.flame_mode = app.flame_mode.next();
                 app.panel_scroll = 0;
             }
-            (View::JobDetail(watch), KeyCode::Tab | KeyCode::Char('1'..='5')) => {
+            (
+                View::JobDetail(watch),
+                KeyCode::Tab | KeyCode::BackTab | KeyCode::Char('1'..='5'),
+            ) => {
                 let section = match (key.code, watch.section) {
                     (KeyCode::Char('1'), _) => JobSection::Vertices,
                     (KeyCode::Char('2'), _) => JobSection::Checkpoints,
@@ -1062,19 +1079,7 @@ fn run(
                         JobSection::Accumulators | JobSection::Graph | JobSection::Skew,
                     ) => watch.section,
                     (KeyCode::Char('5'), _) => JobSection::Configuration,
-                    (_, JobSection::Vertices) => JobSection::Checkpoints,
-                    (_, JobSection::Checkpoints | JobSection::CheckpointDetail(_)) => {
-                        JobSection::Exceptions
-                    }
-                    (_, JobSection::Exceptions) => JobSection::Diagnosis,
-                    (_, JobSection::Diagnosis) => JobSection::Configuration,
-                    (
-                        _,
-                        JobSection::Configuration
-                        | JobSection::Accumulators
-                        | JobSection::Graph
-                        | JobSection::Skew,
-                    ) => JobSection::Vertices,
+                    (code, section) => step_section(section, code == KeyCode::Tab),
                 };
                 if section != watch.section {
                     let jid = watch.jid.clone();
@@ -1430,6 +1435,27 @@ mod tests {
             assert_eq!(step_job_page(page, true), next);
             assert_eq!(step_job_page(next, false), page);
         }
+    }
+
+    #[test]
+    fn job_sections_go_round_in_both_directions() {
+        use JobSection::{
+            CheckpointDetail, Checkpoints, Configuration, Diagnosis, Exceptions, Skew, Vertices,
+        };
+        for (section, next) in [
+            (Vertices, Checkpoints),
+            (Checkpoints, Exceptions),
+            (Exceptions, Diagnosis),
+            (Diagnosis, Configuration),
+            (Configuration, Vertices),
+        ] {
+            assert_eq!(step_section(section, true), next);
+            assert_eq!(step_section(next, false), section);
+        }
+        assert_eq!(step_section(CheckpointDetail(7), true), Exceptions);
+        assert_eq!(step_section(CheckpointDetail(7), false), Vertices);
+        assert_eq!(step_section(Skew, true), Vertices);
+        assert_eq!(step_section(Skew, false), Diagnosis);
     }
 
     #[test]
