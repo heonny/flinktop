@@ -136,13 +136,69 @@ later as the last page of the Job section.
 
 ## Actions that change a cluster
 
-Behind `--allow-actions`, each with a typed confirmation. The [design](docs/design/actions.ko.md),
-in Korean, holds the safety requirements and what was measured. One stage at a time:
+Done in v0.10.0. Behind `--allow-actions`, each with a typed confirmation. The [design](docs/design/actions.ko.md),
+in Korean, holds the safety requirements and what was measured. They came one stage at a time:
 
-1. Trigger a checkpoint, with everything that keeps an action from going wrong. Done.
-2. Take a savepoint. Done.
-3. Stop with savepoint. Done.
-4. Cancel a job. Done.
-5. Rescale, for the Adaptive Scheduler. Done.
+1. Trigger a checkpoint, with everything that keeps an action from going wrong.
+2. Take a savepoint.
+3. Stop with savepoint.
+4. Cancel a job.
+5. Rescale, for the Adaptive Scheduler.
 
 Not planned: submitting and deleting jars, shutting down the cluster, deleting savepoints.
+
+## Analysis: what is wrong and what to do first
+
+The Web Dashboard shows numbers and leaves it to the reader to know which ones are bad. flinktop
+says so soon after it starts, to someone who does not know Flink well.
+
+- **A third view, Analysis,** beside Jobs and Cluster. It lists the problems of all jobs and nodes,
+  the most severe first. flinktop still opens on the job list. The view's name carries the number
+  of problems, or `…` while some job or node has not been checked.
+- **It starts with flinktop, not with the view.** It runs in the background, as the DIAG column
+  did before, so that the time a bottleneck, 20 seconds, a late heartbeat, 30, or a full heap, 60,
+  takes to confirm passes while someone reads the job list. Jobs that are down or restarting are
+  checked first.
+- **A start screen while the first checks run.** The name of flinktop, and a bar over what is being
+  read: the cluster, its nodes, and its jobs. It gives way to the job list as soon as these are
+  read, after 3 seconds at the latest, or at any key, and the rest goes on in the background. If
+  the cluster cannot be reached, it says so there.
+- **In plain words.** Each problem says what is wrong, what it means for the job, and what to do
+  first. Flink's own terms follow, so that they can be searched for.
+- **What happened before the start counts too.** Flink still knows the failures of the last hour,
+  failed checkpoints and failed jobs, so these need no waiting. flinktop does not run in the
+  background, so it cannot know of a TaskManager lost before the start unless a job failed over it.
+- **It says what it does not know yet,** and never that all is well before everything is checked.
+
+Next:
+
+- **What costs more runs on request,** for the chosen problem: searching logs around a failure, or
+  reading a thread dump. It shows each step, a progress bar where the size is known, and the time
+  spent where it is not. `Esc` stops waiting for it and keeps what was found.
+
+## To 1.0.0
+
+1.0.0 says that flinktop can be relied on. Until each of these holds, releases stay at 0.x:
+
+1. **It is better than the Web Dashboard when something is wrong.** For each kind of problem in
+   Diagnosis, caused on purpose in a test cluster, Analysis names it and the first step:
+   within 10 seconds of the start if Flink knows of it already, else within the time to confirm
+   it. People who are no Flink experts can say from that view what is wrong and what they would do.
+2. **Failures of actions are measured.** What the design still lists as not checked and can
+   mislead someone about the state of a job: a rescale over a running savepoint, a stop or
+   rescale while the JobManager or a TaskManager goes down, and a cluster on Kubernetes that
+   shuts down with its job behind a proxy.
+3. **Large clusters are measured.** Time, memory and the load on the JobManager with 100 jobs,
+   100 TaskManagers and a vertex of 1,000 subtasks. The only figures so far are for 30 jobs of
+   4 vertices.
+4. **It has proved itself on real clusters.** Four weeks of use on at least two that are not
+   test clusters, one of them on Kubernetes, without a wrong diagnosis or a wrong report of an
+   action left open.
+5. **What stays stable is written down.** From 1.0.0 on, options, keys and exit codes change only
+   in a major release. README says which Flink versions are supported, and when one is dropped.
+
+In that order: the first three may change how flinktop behaves, which the use on real clusters
+should then cover.
+
+After 1.0.0, if someone needs it: user names and passwords for a proxy in front of Flink,
+binaries for macOS on Intel, and packages for Homebrew or crates.io.

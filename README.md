@@ -20,6 +20,8 @@ address you give it.
   checkpoints and exceptions
 - **Cluster:** CPU, heap, managed memory and heartbeat of every node, with logs, stdout and
   thread dumps
+- **Analysis:** what is wrong in all jobs and nodes, the worst first, in plain words: what it
+  means for the job and what to do first. It starts with flinktop.
 - **Diagnosis:** bottlenecks, failing checkpoints, kinds of `OutOfMemoryError`, restart
   loops and lost TaskManagers, each with evidence, steps, and the current value of the
   settings it suggests
@@ -142,9 +144,9 @@ it stays `unknown`.
 | Key | Action |
 |---|---|
 | `j` / `↓`, `k` / `↑` | Move selection |
-| `Enter` / `l` / `→` | Open the selected job, checkpoint, node or log file |
-| `Tab` | Switch between the Jobs and Cluster views, a job's sections, or a node's tabs |
-| `Shift+Tab` | Go to the previous section of a job |
+| `Enter` / `l` / `→` | Open the selected job, problem, checkpoint, node or log file |
+| `Tab` | Switch between the Jobs, Cluster and Analysis views, a job's sections, or a node's tabs |
+| `Shift+Tab` | Go to the previous view, or the previous section of a job |
 | `1` to `7` | Jump to a job's section or a node's tab by number |
 | `[` / `]` | Switch the tab of the panel under the vertex table, or the page of the Checkpoints and Job sections |
 | `PageUp` / `PageDown` | Scroll the panel under a table, the Diagnosis section, or a page of text |
@@ -211,6 +213,18 @@ numbers always give the same answer.
 
 ![The Diagnosis section: a bottleneck and the checkpoints failing behind it](docs/img/diagnosis.png)
 
+**The Analysis view** lists the problems of all jobs and nodes, the most severe first. For the
+selected one it says what it means for the job, what to do first, the evidence, and what the
+problem is called in Flink. `Enter` opens the job's Diagnosis section, or the node in the Cluster
+view, with every step and setting, and `Esc` leads back.
+
+flinktop starts to look when it starts. A start screen shows how far the first checks are, for
+3 seconds at the most, and any key skips it. The view's name then carries the number of problems,
+and `…` until everything has been checked: a bottleneck has to last 20 seconds, a late heartbeat 30
+and a full heap 60. `?` means that nothing was found, but not everything could be read. Of the time
+before it started, flinktop knows what Flink still remembers: failures, failed checkpoints and
+failed jobs, but not a TaskManager that is gone.
+
 **In a job**, the line under its name states the most severe problem. The Vertices section
 marks a bottleneck with `●`, and the Diagnosis section, on `4`, lists every finding. It
 covers bottlenecks, back pressure, checkpoints and failures of the last hour, and explains
@@ -240,9 +254,10 @@ table explains the selected one:
 | `…` | Not checked yet |
 | `-` | Finished or canceled |
 
-flinktop checks each job at most every 10 seconds, only while the Jobs view is open, and
-spends at most about a quarter of the time on it. One check takes a request per vertex and
-four more. On a slow connection with many jobs, the column fills in over several refreshes.
+flinktop checks each job at most every 10 seconds, only while the Jobs, Cluster or Analysis view
+is open, and spends at most about a quarter of the time on it, apart from the first 3 seconds. One
+check takes a request per vertex and four more. It reads the nodes as often, in every view, with a
+request per TaskManager and two more. On a slow connection with many jobs, the column fills in over several refreshes.
 
 ## Contributing
 

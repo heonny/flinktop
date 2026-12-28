@@ -7,12 +7,14 @@ from a symptom, says which flinktop screen to open and what to read there, and e
 the Flink settings worth changing once the cause is clear. How to run flinktop and the
 full key list are in the [README](README.md).
 
-flinktop only reads. Every change below is made in Flink itself: in the job's code, or in
+Unless you start it with `--allow-actions`, flinktop only reads. Every change of a setting below is made in Flink itself: in the job's code, or in
 `conf/config.yaml` on the cluster, which needs a restart of the processes it applies to.
 Change one setting at a time, then watch the same screen again to see whether it helped.
 
 ## Start here: a 30-second check
 
+0. Not sure where to look? Press `Tab` until **Analysis** opens. It lists what is wrong, the
+   worst first, with what to do first. The steps below are for looking yourself.
 1. Read the header line. `slots N/M free` tells whether there is room to add parallelism,
    and the job counts show at a glance whether anything has failed.
 2. In the Jobs view, look at DIAG first: `●` marks the jobs with a problem. Then look at

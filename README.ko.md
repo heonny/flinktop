@@ -18,6 +18,8 @@ REST API를 읽습니다. [`--allow-actions`](#작업)로 켜지 않는 한 읽�
 
 - **Jobs:** vertex별 busy 시간, back pressure, 처리량과 subtask별 상세, 체크포인트, exception
 - **Cluster:** 노드별 CPU, heap, managed memory, heartbeat와 log, stdout, thread dump
+- **Analysis:** 모든 job과 노드의 문제를 심각한 순서로 모아, 어떤 영향이 있고 무엇을 먼저 해야 하는지
+  쉬운 말로 표시. flinktop을 켜는 순간부터 확인합니다.
 - **진단:** 병목, 체크포인트 실패, `OutOfMemoryError` 종류, 재시작 반복, 사라진 TaskManager를 찾아
   근거와 할 일, 검토할 설정의 현재 값을 함께 표시
 
@@ -125,8 +127,8 @@ job은 상태를 잃게 되므로 제공하지 않습니다. 입력한 숫자는
 |---|---|
 | `j` / `↓`, `k` / `↑` | 선택 이동 |
 | `Enter` / `l` / `→` | 선택한 job, 체크포인트, 노드, log 파일 열기 |
-| `Tab` | Jobs와 Cluster 화면, job의 절, 노드의 탭 사이 전환 |
-| `Shift+Tab` | job의 이전 절로 이동 |
+| `Tab` | Jobs, Cluster, Analysis 화면, job의 절, 노드의 탭 사이 전환 |
+| `Shift+Tab` | 이전 화면이나 job의 이전 절로 이동 |
 | `1`부터 `7` | 번호로 job의 절이나 노드의 탭으로 바로 이동 |
 | `[` / `]` | vertex 표 아래 패널의 탭 전환, 또는 Checkpoints와 Job 절의 페이지 전환 |
 | `PageUp` / `PageDown` | 표 아래 패널이나 Diagnosis 절 스크롤, 또는 텍스트 한 페이지 이동 |
@@ -190,6 +192,17 @@ Config는 시작할 때 받은 설정이고, Env는 JVM 버전, 옵션, classpat
 
 ![Diagnosis 절: 병목과 그 때문에 실패하는 체크포인트](docs/img/diagnosis.png)
 
+**Analysis 화면**은 모든 job과 노드의 문제를 심각한 순서로 보여 줍니다. 문제를 선택하면 job에 어떤
+영향이 있는지, 무엇을 먼저 할지, 근거는 무엇인지, Flink에서는 뭐라고 부르는지 나옵니다. `Enter`를
+누르면 할 일과 설정이 모두 있는 job의 Diagnosis 절이나 Cluster 화면의 그 노드로 가고, `Esc`로
+돌아옵니다.
+
+확인은 flinktop을 켜는 순간 시작합니다. 시작 화면은 첫 확인이 얼마나 됐는지 최대 3초 동안 보여 주며,
+아무 키나 누르면 넘어갑니다. 그 뒤로는 화면 이름 옆에 문제 수가 나오고, 모두 확인할 때까지 `…`가
+붙습니다. 병목은 20초, 늦은 heartbeat는 30초, 가득 찬 heap은 60초를 지켜봐야 하기 때문입니다. `?`는
+찾은 문제는 없지만 읽지 못한 것이 있다는 뜻입니다. 켜기 전의 일은 Flink가 기억하는 실패, 실패한
+체크포인트, 실패한 job까지만 알 수 있고, 이미 사라진 TaskManager는 알 수 없습니다.
+
 **job 화면**에서는 job 이름 아래 줄에 가장 심각한 문제가 나옵니다. Vertices 절은 병목에 `●`를 붙이고,
 `4`로 여는 Diagnosis 절은 찾은 문제를 모두 보여 줍니다. 병목, back pressure, 체크포인트, 최근 1시간의
 실패를 진단하고, 실패한 job은 그 원인을 설명합니다. 병목은 20초 동안 이어진 뒤에 알립니다.
@@ -217,8 +230,10 @@ Config는 시작할 때 받은 설정이고, Env는 JVM 버전, 옵션, classpat
 | `…` | 아직 확인하지 않았습니다. |
 | `-` | 완료됐거나 취소된 job입니다. |
 
-flinktop은 Jobs 화면이 열려 있는 동안에만 job마다 최대 10초에 한 번 확인하고, 여기에 전체 시간의
-약 1/4까지만 씁니다. 한 번 확인할 때 vertex마다 요청 1건과 추가 요청 4건을 보냅니다. 연결이 느리고
+flinktop은 Jobs, Cluster, Analysis 화면이 열려 있는 동안에만 job마다 최대 10초에 한 번 확인하고, 처음
+3초를 빼면 여기에 전체 시간의 약 1/4까지만 씁니다. 한 번 확인할 때 vertex마다 요청 1건과 추가 요청
+4건을 보냅니다. 노드는 모든 화면에서 같은 주기로 읽으며, TaskManager마다 요청 1건과 추가 요청 2건을
+보냅니다. 연결이 느리고
 job이 많으면 여러 번 갱신하는 동안 열이 차례로 채워집니다.
 
 ## 기여

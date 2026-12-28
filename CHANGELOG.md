@@ -4,6 +4,22 @@ What changed for users in each release. Versions follow
 [Semantic Versioning](https://semver.org/); before 1.0, a minor release may change keys or
 options.
 
+## Unreleased
+
+### Added
+
+- An Analysis view, after Jobs and Cluster: the problems of all jobs and nodes, the most severe
+  first, with what each means for the job and what to do first. Its name shows how many there are.
+- A start screen with the progress of the first checks, for 3 seconds at the most. Any key skips it.
+- `Shift+Tab` goes to the previous view.
+
+### Changed
+
+- Nodes are checked in every view, and jobs also while the Cluster view is open. Before, a late
+  heartbeat or a full heap showed only after a while in the Cluster view.
+- `Tab` in the Cluster view goes to Analysis instead of back to Jobs. `Esc` still goes to Jobs,
+  or back to Analysis if the node was opened from there.
+
 ## 0.10.0 - 2026-12-28
 
 ### Added
