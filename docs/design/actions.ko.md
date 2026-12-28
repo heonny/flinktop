@@ -1,6 +1,6 @@
 # 쓰기 기능 설계
 
-상태: 다섯 단계 모두 승인. 4단계까지 구현했습니다. 5단계는 따로 승인받아 진행합니다.
+상태: 다섯 단계 모두 승인. 다섯 단계를 모두 구현했습니다.
 
 flinktop에 클러스터를 바꾸는 기능을 넣되, 켜지 않은 사용자에게는 지금과 똑같은 읽기 전용 도구로 남깁니다.
 한 번에 넣지 않고 위험이 낮은 것부터 한 단계씩, 단계마다 따로 승인받아 진행하기를 제안합니다.
@@ -52,6 +52,14 @@ jar 업로드와 실행, jar 삭제, 클러스터 종료, savepoint 삭제, `dra
 | checkpoint가 꺼진 job의 savepoint | 2.0과 2.3에서 성공 | 제공하되, 실패하면 돌아갈 checkpoint가 없다고 경고 |
 | Adaptive가 아닌 job에 rescale 정보 조회 | `500` | `/config`의 `web-rescale`이 켜진 때만 조회 |
 | 일부 vertex만 담은 rescale | `400` | 모든 vertex를 함께 보내야 함 |
+| Adaptive Scheduler의 job을 rescale | 2.0과 2.3에서 16~26초 뒤 병렬도가 바뀜. 마지막 checkpoint로 복원하고 job의 시작 시각은 그대로 | 바뀌는 것을 볼 때까지 진행 중으로 표시. 같은 job으로 알아볼 수 있음 |
+| slot 4개인 클러스터에서 상한을 9로 rescale | 2.0과 2.3에서 60초 뒤 병렬도 4 | 목표에 닿지 않으면 성공이 아님 |
+| 하한과 상한을 slot보다 많은 9로 rescale | 2.0과 2.3에서 `200`이고 30초 동안 1로 계속 실행 | 하한은 올리지 않음 |
+| checkpoint 간격이 10분인 job을 rescale | 2.0과 2.3에서 110초 동안 그대로 | 다음 checkpoint를 기다리는 것으로 추정. 오래 걸려도 실패가 아님 |
+| checkpoint가 꺼진 job을 rescale | 2.0과 2.3에서 복원 없이 병렬도가 바뀜 | Flink가 막지 않으므로 flinktop이 막음 |
+| 상한 0, 하한보다 작은 상한, 최대 병렬도를 넘는 상한 | `400` | 입력할 때 먼저 막음 |
+| rescale 두 개를 동시에 요청 | 2.0과 2.3에서 하나는 `200`, 하나는 `409` | `409`는 거절 |
+| rescale 직후 다시 조회 | 2.0과 2.3에서 요청한 값이 바로 보임 | 응답을 잃어도 이 값으로 접수됐는지 판단 |
 
 ## 안전 요구사항
 
@@ -117,12 +125,13 @@ flinktop의 읽기 전용은 실수를 막을 뿐 권한 통제가 아닙니다.
   쓰지 않습니다. 쓰기 요청마다 새 연결을 씁니다.
 - **R13 추적 번호를 먼저 정함.** `triggerId`는 flinktop이 무작위로 만들고, 보내기 전에 화면에 보여 줍니다.
   응답을 받지 못해도 이 번호로 조회합니다. `404`는 접수되지 않았다는 증거로 보지 않습니다. JobManager가 바뀌었을
-  수 있기 때문입니다. cancel에는 번호가 없으므로 job 상태로 확인합니다.
+  수 있기 때문입니다. cancel과 rescale에는 번호가 없으므로 job을 조회해 확인합니다.
 - **R14 job마다 하나씩.** 진행 중이거나 결과가 `unknown`인 동작이 있으면 같은 job에 새 동작을 받지 않습니다.
   `unknown`인 동작은 같은 `triggerId`로만 다시 보낼 수 있습니다. 확인하는 사이에 먼저 보낸 것의 결과가 나오면
   다시 보내지 않습니다. 같은 job인지는 ID, 이름, 시작 시각으로 판단합니다. 예외는 cancel입니다. 멈춘 savepoint 때문에 job을
   내리지 못하면 안 되므로 허용하되, 진행 중인 savepoint가 있으면 그것을 잃는다는 확인을 한 번 더 받습니다.
-  결과가 `unknown`인 cancel은 다른 동작을 막지 않습니다. 막으면 계속 실행 중인 job에 cancel만 남기 때문입니다.
+  결과가 `unknown`인 cancel과, `unknown`이거나 목표를 기다리는 rescale은 다른 동작을 막지 않습니다. 막으면 계속 실행 중인 job에 cancel만
+  남기 때문입니다.
 
 ### 결과 알리기
 
@@ -210,7 +219,28 @@ flinktop의 읽기 전용은 실수를 막을 뿐 권한 통제가 아닙니다.
 - checkpoint의 나이는 JobManager의 시계로 계산한, 조회한 순간의 값입니다. 보존 여부는 `externalization`이 켜져 있고
   취소할 때 지우지 않는 설정일 때만 남는다고 봅니다. 값이 없으면 모른다고 표시합니다.
 - "Stop with savepoint"는 그 순간 실제로 고를 수 있을 때만 권합니다.
-- cancel에는 `triggerId`가 없으므로 확인 창과 종료할 때의 출력에도 나오지 않습니다.
+- rescale은 vertex마다 새 병렬도를 입력받습니다. job 전체에 숫자 하나를 적용하면 일부러 1로 둔 vertex까지 바뀝니다.
+  입력한 값은 상한이 됩니다. 하한은 새 상한보다 클 때만 낮추고, 바꾸지 않은 vertex는 읽은 값을 그대로 보냅니다.
+- rescale은 `RUNNING`인 streaming job에서만 제공합니다. 완료된 checkpoint가 아직 없으면 상태를 잃을 수 있다고
+  경고하되 막지는 않습니다.
+- 처음 16번 조회하는 약 100초 동안은 진행 중으로 봅니다. 그 뒤에도 목표에 닿지 않으면 성공이나 실패가 아닌
+  "not done yet"으로 표시하고, 지금 병렬도를 보여 주며 계속 조회합니다.
+- 결과를 모르거나 목표를 기다리는 rescale은 다른 동작을 막지 않습니다. 되돌리는 방법이 새 rescale뿐이기 때문입니다.
+- 접수된 뒤 바꾸려던 vertex의 상한이 달라지면 다른 요청이 들어온 것으로 보고 실패로 표시합니다. 누가 보냈는지는 알
+  수 없습니다. 다른 vertex만 바뀌었다면 요청이 살아 있으므로 계속 조회합니다. 도중에 job이 끝나도 실패입니다.
+- 바꾼 vertex가 목표 병렬도이고 `RUNNING`이거나 `FINISHED`여야 성공입니다. 끝이 있는 source는 job보다 먼저 끝납니다.
+- 이미 목표 병렬도로 실행 중이어서 상한만 바뀌면 그렇다고 알리고, 결과도 바뀐 것이 없다고 표시합니다.
+  slot이 모자라 목표보다 적게 실행 중일 때 상한을 낮추면, 목표에 닿을 때까지 "not done yet"입니다.
+- vertex는 Vertices 표와 같은 번호와 함께 보여 주고, 확인 창에서는 이름을 자르지 않습니다. 앞부분이 같은 이름이
+  많기 때문입니다. 종료할 때의 출력에도 요청한 vertex와 병렬도를 남깁니다.
+- 1부터 최대 병렬도까지만 받습니다. 바뀌는 vertex가 없으면 진행하지 않습니다. 기준은 지금 병렬도가 아니라 상한입니다.
+- 병렬도를 입력하는 화면에는 R10을 적용하지 않습니다. 여기서는 아무것도 보내지 않고, 뒤이은 확인 창이 R10을 지킵니다.
+- 진행 중인 savepoint가 있으면 rescale 때문에 실패할 수 있다고 알리되, cancel처럼 한 번 더 묻지는 않습니다. 반대로
+  끝나지 않은 rescale이 있으면 savepoint와 중지의 확인 창에서 알립니다.
+- vertex 정보는 rescale을 고를 때만 조회합니다. 다른 동작, 특히 cancel이 이 조회 때문에 늦어지거나 막히지 않습니다.
+  두 조회에서 나온 vertex가 서로 다르면 rescale을 거절합니다.
+- 확인하는 사이 병렬도나 요구 값이 바뀌면 입력한 값을 지우고 처음부터 다시 입력받습니다.
+- cancel과 rescale에는 `triggerId`가 없으므로 확인 창과 종료할 때의 출력에도 나오지 않습니다.
 - application mode에서는 `CANCELED`를 보기 전에 클러스터가 내려가 `unknown`으로 남을 수 있습니다.
 - 메뉴는 checkpoint가 선택된 채로 열립니다. `unknown`을 다시 보낼 때는 처음 보낸 동작과 cancel만 나옵니다.
 - `--insecure`와 함께 쓰는 것을 막지 않고 SECURITY에서 경고합니다.
@@ -298,6 +328,24 @@ flinktop의 읽기 전용은 실수를 막을 뿐 권한 통제가 아닙니다.
 | R16 | `a_job_that_still_runs_after_a_lost_cancel_is_no_sign_of_it`, `a_refused_repeat_of_a_lost_cancel_proves_nothing` |
 | R17 | `a_cancel_goes_out_beside_a_running_savepoint_and_keeps_its_report` |
 
+### 5단계 대응표
+
+앞 단계와 달라지는 것만 적습니다.
+
+| 요구사항 | 확인 |
+|---|---|
+| R7 | `a_changed_parallelism_asks_again`, `a_rescale_is_sent_as_typed_after_the_job_id_and_a_second_look` |
+| R8 | `offers_a_rescale_only_where_it_keeps_the_state`, `reads_what_each_vertex_may_use`, smoke의 "no rescale without the Adaptive Scheduler" |
+| R6 | `a_rescale_is_judged_only_by_the_very_job_and_all_its_vertices` |
+| R9 | `a_rescale_is_sent_as_typed_after_the_job_id_and_a_second_look`, smoke의 "yes does not rescale a job" |
+| R11 | `a_rescale_shows_the_vertices_and_then_what_it_does`, `a_savepoint_question_tells_of_a_rescale_that_is_not_over` |
+| R12, R13 | `a_rescale_has_succeeded_only_once_the_job_runs_with_the_new_parallelism`, smoke의 "one request for one rescale" |
+| R14 | `a_rescale_that_waits_or_is_unknown_can_be_taken_back` |
+| R17 | `a_rescale_leaves_a_trace_of_what_it_asked_for` |
+| R15 | `a_rescale_has_succeeded_only_once_the_job_runs_with_the_new_parallelism`, `a_rescale_that_lacks_slots_waits_and_does_not_succeed`, `a_rescale_is_judged_only_by_the_very_job_and_all_its_vertices`, smoke의 "only the chosen vertex has another parallelism" |
+| R16 | `says_what_else_became_of_a_rescale`, `a_rescale_is_judged_only_by_the_very_job_and_all_its_vertices` |
+| 입력과 본문 | `a_rescale_takes_only_a_parallelism_that_can_be_and_differs`, `the_body_of_a_rescale_lowers_the_least_with_the_most_and_leaves_the_rest` |
+
 ## 아직 확인하지 못한 것
 
 - 상태 조회가 3초 늦는 이유. `web.refresh-interval`의 기본값과 같아 REST cache로 추정합니다.
@@ -309,7 +357,8 @@ flinktop의 읽기 전용은 실수를 막을 뿐 권한 통제가 아닙니다.
   지워질 수 있다고 알리므로 결과가 어느 쪽이든 안내는 맞습니다.
 - 오래 걸리는 savepoint가 실제로 checkpoint 목록에서 밀려나는지. 가능하다고 보고 막았습니다.
 - 중지가 도중에 실패해 job이 `FAILED`가 되는 조건
-- rescale을 동시에 두 사람이 요청할 때의 결과와, checkpoint가 꺼진 job의 state. 5단계 전에 측정합니다.
+- 진행 중인 savepoint가 rescale의 재시작으로 실패하는지. 실패할 수 있다고만 알립니다.
+- 진행 중인 rescale 도중에 TaskManager나 JobManager가 내려갈 때의 동작.
 
 ## 정한 것
 

@@ -143,6 +143,6 @@ in Korean, holds the safety requirements and what was measured. One stage at a t
 2. Take a savepoint. Done.
 3. Stop with savepoint. Done.
 4. Cancel a job. Done.
-5. Rescale, for the Adaptive Scheduler.
+5. Rescale, for the Adaptive Scheduler. Done.
 
 Not planned: submitting and deleting jars, shutting down the cluster, deleting savepoints.

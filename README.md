@@ -84,8 +84,9 @@ cluster.
 
 ### Actions
 
-flinktop can trigger a checkpoint, take a savepoint, stop a job with a savepoint, and cancel
-a job without one. This is off unless you ask for it, together with the address:
+flinktop can trigger a checkpoint, take a savepoint, change the parallelism of a running job,
+stop a job with a savepoint, and cancel a job without one. This is off unless you ask for it,
+together with the address:
 
 ```bash
 flinktop --url http://jobmanager:8081 --allow-actions
@@ -93,14 +94,15 @@ flinktop --url http://jobmanager:8081 --allow-actions
 
 The header line then says `ACTIONS ON`. Open a job, press `x` and choose with `j` and `k`.
 flinktop shows the cluster, the job and what can happen, and sends the request once you have
-typed what it asks for: `yes`, or to stop or cancel a job the first six characters of its id. Where
-those are all zeros, as they can be in application mode, it asks for the job's name.
+typed what it asks for: `yes`, or to rescale, stop or cancel a job the first six characters of
+its id. Where those are all zeros, as they can be in application mode, it asks for the job's name.
 
 - It never repeats a request by itself. If the answer gets lost, it says `unknown` and keeps asking
   Flink for the outcome, by an id chosen before sending. Until that is known, `x` offers to
-  send the same request again under the same id. A cancel has no id: flinktop watches the state
-  of the job instead, and `x` offers every action again.
-- Until an action is over, the job takes no other from flinktop, except a cancel.
+  send the same request again under the same id. A cancel or rescale has no id: flinktop watches
+  the job instead, and `x` offers every action again.
+- Until an action is over, the job takes no other from flinktop, except a cancel. A rescale
+  that is not done after about 100 seconds, or whose outcome is unknown, holds up nothing.
 - When you quit, it prints what it sent, with the job, the id and the outcome. Quitting does
   not stop an action.
 - It takes no proxy from the environment for these requests.
@@ -113,6 +115,14 @@ A savepoint goes to the directory the cluster is configured with, by
 format. Without either, flinktop refuses to take one. Flink keeps a savepoint until you delete
 it, unless a job is restored from it in `CLAIM` mode. If one fails, the job may restart or fail: Flink 2.0 and 2.1 restart a job whose state
 they cannot write in that format, such as Flink's own example `StateMachineExample`.
+
+Changing the parallelism needs the Adaptive Scheduler. Type the new parallelism of each vertex
+you want to change; the others stay as they are. The job starts again from its latest checkpoint,
+so output that is not exactly-once may appear twice. flinktop refuses it for a job without
+checkpoints, which would lose its state. The number is the most Flink may use: with too few
+slots it settles for fewer. Flink may also wait for the next checkpoint. It counts as succeeded
+once the job runs with what you typed. If that takes longer than about 100 seconds, flinktop
+says how far it is, and you can ask for another parallelism.
 
 Stopping takes such a savepoint and ends the job, which nothing starts again by itself. It counts
 as succeeded once the savepoint is there and the job has finished. A cluster in application
