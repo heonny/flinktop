@@ -1,6 +1,6 @@
 # 쓰기 기능 설계
 
-상태: 다섯 단계 모두 승인. 3단계까지 구현했습니다. 4단계부터는 단계마다 따로 승인받아 진행합니다.
+상태: 다섯 단계 모두 승인. 4단계까지 구현했습니다. 5단계는 따로 승인받아 진행합니다.
 
 flinktop에 클러스터를 바꾸는 기능을 넣되, 켜지 않은 사용자에게는 지금과 똑같은 읽기 전용 도구로 남깁니다.
 한 번에 넣지 않고 위험이 낮은 것부터 한 단계씩, 단계마다 따로 승인받아 진행하기를 제안합니다.
@@ -42,6 +42,9 @@ jar 업로드와 실행, jar 삭제, 클러스터 종료, savepoint 삭제, `dra
 | ZooKeeper HA에서 JobManager 재시작 | 2.3에서 이전 savepoint의 `triggerId` 조회가 `404`. job은 살아나지만 시작 시각이 바뀜 | flinktop은 다른 job으로 보아 잠금이 풀림. 보낸 기록은 종료할 때 나옴 |
 | `web.cancel.enable: false`에서 중지 요청 | 2.0과 2.3에서 그대로 중지됨 | cancel과 마찬가지로 flinktop이 지켜야 함 |
 | `CLAIM`으로 복원한 job의 원래 savepoint | 2.0과 2.3에서 중지하기 전, 실행 중에 이미 지워짐. `NO_CLAIM`이면 중지한 뒤에도 남음 | 중지의 확인 창에서 복원에 쓴 경로를 알림 |
+| `CLAIM`으로 복원한 직후 cancel | 2.0과 2.3에서 원래 savepoint가 지워짐. 첫 checkpoint가 끝났는지는 재지 않음 | cancel의 확인 창에서도 복원에 쓴 경로를 알림 |
+| `RESTARTING`이거나 slot이 모자라 실행되지 못하는 job을 cancel | 2.0과 2.3에서 3초 안팎에 `CANCELED` | 실행 중이 아닌 job에도 제공 |
+| 이미 `CANCELED`인 job을 다시 cancel | 2.0과 2.3에서 `202`, 상태는 그대로 | 다시 보내도 해가 없음. `202`는 취소됐다는 증거가 아님 |
 | 만들 수 없는 경로로 중지 | 2.0과 2.3에서 실패하고 job은 계속 `RUNNING` | 실패가 곧 중지는 아님 |
 | 2.0과 2.1에서 `StateMachineExample`의 savepoint를 두 형식으로 생성 | `CANONICAL`은 state backend와 상관없이 실패하고 job이 재시작. `NATIVE`는 성공 | 형식에 따라 job이 재시작할 수 있음 |
 | `execution.checkpointing.savepoint-dir`와 `state.savepoints.dir`를 다르게 설정 | 2.0과 2.3 모두 앞의 것에 저장 | 앞의 것부터 읽음 |
@@ -119,6 +122,7 @@ flinktop의 읽기 전용은 실수를 막을 뿐 권한 통제가 아닙니다.
   `unknown`인 동작은 같은 `triggerId`로만 다시 보낼 수 있습니다. 확인하는 사이에 먼저 보낸 것의 결과가 나오면
   다시 보내지 않습니다. 같은 job인지는 ID, 이름, 시작 시각으로 판단합니다. 예외는 cancel입니다. 멈춘 savepoint 때문에 job을
   내리지 못하면 안 되므로 허용하되, 진행 중인 savepoint가 있으면 그것을 잃는다는 확인을 한 번 더 받습니다.
+  결과가 `unknown`인 cancel은 다른 동작을 막지 않습니다. 막으면 계속 실행 중인 job에 cancel만 남기 때문입니다.
 
 ### 결과 알리기
 
@@ -174,7 +178,7 @@ flinktop의 읽기 전용은 실수를 막을 뿐 권한 통제가 아닙니다.
   2.0과 2.1에서 job이 재시작한 적이 있으므로, 실패하면 job이 재시작하거나 실패할 수 있다고 항상 경고합니다.
 - savepoint도 `RUNNING`인 streaming job에서만 제공합니다. 빈 경로 설정은 없는 것으로 봅니다.
 - 진행 중인 savepoint는 checkpoint 확인 창에서도 알립니다. Flink가 최근 checkpoint만 알려 주므로 오래 걸리는
-  savepoint는 목록에서 밀려나 보이지 않을 수 있습니다.
+  savepoint는 목록에서 밀려나 보이지 않을 수 있습니다. 그럴 수 있으면 모른다고 표시합니다.
 - savepoint 경로에 든 사용자 이름과 비밀번호는 가리지 않습니다. 노드 화면의 설정에도 그대로 나옵니다.
 - 결과는 화면에 네 줄까지 나옵니다.
 - savepoint 요청에는 확인 창에 보여 준 경로를 담습니다. 경로를 읽지 못했거나 설정이 없으면 보내지 않습니다.
@@ -187,7 +191,28 @@ flinktop의 읽기 전용은 실수를 막을 뿐 권한 통제가 아닙니다.
 - 결과를 조회하는 중에 job의 이름이나 시작 시각이 달라지면 다른 job으로 보고 상태를 `unknown`으로 둡니다.
 - 중지도 `RUNNING`인 streaming job에서만 제공합니다.
 - 복원 방식은 REST로 알 수 없으므로, 복원한 경로가 있으면 `CLAIM`일 때 지워진다고만 알립니다.
-- 메뉴는 checkpoint가 선택된 채로 열립니다. `unknown`을 다시 보낼 때는 처음 보낸 동작만 나옵니다.
+- cancel은 끝났거나 이미 `CANCELLING`인 job을 뺀 모든 상태에서 제공합니다. 재시작을 반복하는 job을 내리는 데 쓰기
+  때문입니다. 그래서 cancel에서는 확인 뒤 job 상태가 바뀌어도 다시 묻지 않습니다.
+- 새 checkpoint가 끝났거나 복원에 쓴 경로가 바뀐 것만으로는 다시 묻지 않습니다. 재시작을 반복하는 job에서는 계속
+  바뀌어 보낼 수 없게 되기 때문입니다. checkpoint가
+  생기거나 없어지거나, 파일에 남는지 또는 보존 설정이 달라지면 다시 묻습니다.
+- savepoint가 진행 중이거나 그런지 읽지 못했으면, job ID를 입력받은 뒤 `lose it`을 한 번 더 입력받습니다. flinktop이
+  보낸 savepoint나 중지가 끝나지 않았거나 결과를 모를 때도 같습니다. 진행 중인 수가 목록에 보이는 것보다 많으면,
+  오래 걸리는 savepoint가 목록에서 밀려난 것일 수 있어 모르는 것으로 봅니다.
+- cancel을 보낸 뒤 처음 10번 조회하는 동안은 job이 `RUNNING`이어도 진행 중으로 보고, 그 뒤로는 `unknown`으로 둡니다.
+  응답을 받지 못했다면 `CANCELLING`이나 `CANCELED`를 볼 때까지 `unknown`입니다. `unknown`인 cancel을 다시 보내면 기록을
+  하나로 합치고, 그것이 거절돼도 `unknown`으로 둡니다.
+- cancel이 진행 중이면 두 번째 cancel을 포함해 모두 받지 않습니다. 다른 동작이 진행 중이면 메뉴에 cancel만 나오고
+  이유를 알려 줍니다.
+- cancel을 보낸 뒤 job이 `FINISHED`나 `FAILED`로 끝나면 실패로 표시합니다.
+- 화면에는 cancel의 결과와 함께, 그 전에 보낸 다른 동작의 결과도 보입니다. savepoint 경로가 가려지지 않게 하기
+  위해서입니다.
+- checkpoint의 나이는 JobManager의 시계로 계산한, 조회한 순간의 값입니다. 보존 여부는 `externalization`이 켜져 있고
+  취소할 때 지우지 않는 설정일 때만 남는다고 봅니다. 값이 없으면 모른다고 표시합니다.
+- "Stop with savepoint"는 그 순간 실제로 고를 수 있을 때만 권합니다.
+- cancel에는 `triggerId`가 없으므로 확인 창과 종료할 때의 출력에도 나오지 않습니다.
+- application mode에서는 `CANCELED`를 보기 전에 클러스터가 내려가 `unknown`으로 남을 수 있습니다.
+- 메뉴는 checkpoint가 선택된 채로 열립니다. `unknown`을 다시 보낼 때는 처음 보낸 동작과 cancel만 나옵니다.
 - `--insecure`와 함께 쓰는 것을 막지 않고 SECURITY에서 경고합니다.
 - `--url`에 넣은 사용자 이름과 비밀번호는 화면에 보이지 않습니다.
 
@@ -257,6 +282,22 @@ flinktop의 읽기 전용은 실수를 막을 뿐 권한 통제가 아닙니다.
 | R15 | `a_stop_has_succeeded_only_once_the_job_finished`, `a_stop_that_ends_otherwise_is_a_failure`, smoke의 "the job has finished" |
 | R16 | `the_place_of_the_savepoint_survives_a_cluster_that_shuts_down_with_the_job` |
 
+### 4단계 대응표
+
+앞 단계와 달라지는 것만 적습니다.
+
+| 요구사항 | 확인 |
+|---|---|
+| R7 | `a_newer_checkpoint_does_not_ask_again_but_its_loss_does`, `a_cancel_takes_the_start_of_the_job_id_and_nothing_else` |
+| R8 | `offers_a_cancel_for_any_job_that_is_not_over_where_the_cluster_allows_it` |
+| R9 | `a_cancel_takes_the_start_of_the_job_id_and_nothing_else`, smoke의 "yes does not cancel a job" |
+| R11 | `the_cancel_question_says_what_becomes_of_the_checkpoints`, `facts_are_never_guessed`, `unreadable_checkpoint_settings_are_not_taken_for_a_value`, smoke의 "the question says that checkpoints go" |
+| R12, R13 | `a_cancel_has_succeeded_only_once_the_job_is_canceled`, `a_job_that_still_runs_after_a_lost_cancel_is_no_sign_of_it`, smoke의 "one request for one cancel" |
+| R14 | `losing_a_savepoint_takes_a_second_answer`, `an_unfinished_savepoint_or_stop_counts_as_one_to_lose`, `a_cancel_goes_out_beside_a_running_savepoint_and_keeps_its_report`, `a_running_action_locks_its_job`, `does_not_cancel_while_another_cancel_started_meanwhile` |
+| R15 | `a_cancel_has_succeeded_only_once_the_job_is_canceled`, smoke의 취소된 job과 지워진 checkpoint 확인 |
+| R16 | `a_job_that_still_runs_after_a_lost_cancel_is_no_sign_of_it`, `a_refused_repeat_of_a_lost_cancel_proves_nothing` |
+| R17 | `a_cancel_goes_out_beside_a_running_savepoint_and_keeps_its_report` |
+
 ## 아직 확인하지 못한 것
 
 - 상태 조회가 3초 늦는 이유. `web.refresh-interval`의 기본값과 같아 REST cache로 추정합니다.
@@ -264,7 +305,9 @@ flinktop의 읽기 전용은 실수를 막을 뿐 권한 통제가 아닙니다.
   standalone으로만 쟀습니다. Kubernetes에서는 proxy가 `502`나 `503`을 답할 수도 있습니다.
 - 중지하는 도중에 JobManager가 재시작할 때의 동작. 재시작은 savepoint가 끝난 뒤에만 쟀습니다.
 - 2.1과 2.2의 쓰기 동작. smoke가 보는 checkpoint와 savepoint의 결과 말고는 재지 않았습니다.
-- `CLAIM`으로 복원한 뒤 첫 checkpoint가 끝나기 전에 중지하거나 cancel하면 원래 savepoint가 지워지는지. 4단계 전에 측정합니다.
+- `CLAIM`으로 복원한 뒤 첫 checkpoint가 끝나기 전에 중지하거나 cancel하면 원래 savepoint가 지워지는지. 두 확인 창 모두
+  지워질 수 있다고 알리므로 결과가 어느 쪽이든 안내는 맞습니다.
+- 오래 걸리는 savepoint가 실제로 checkpoint 목록에서 밀려나는지. 가능하다고 보고 막았습니다.
 - 중지가 도중에 실패해 job이 `FAILED`가 되는 조건
 - rescale을 동시에 두 사람이 요청할 때의 결과와, checkpoint가 꺼진 job의 state. 5단계 전에 측정합니다.
 

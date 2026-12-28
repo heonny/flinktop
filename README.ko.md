@@ -77,19 +77,20 @@ flinktop --url https://jobmanager:8081 --ca-cert ca.pem --client-cert me.pem --c
 
 ### 작업
 
-flinktop에서 체크포인트를 실행하고, savepoint를 만들고, savepoint를 남기며 job을 중지할 수 있습니다. 평소에는 꺼져 있고, 주소와 함께 직접 켜야 합니다.
+flinktop에서 체크포인트를 실행하고, savepoint를 만들고, savepoint를 남기며 job을 중지하거나 savepoint 없이 취소할 수 있습니다. 평소에는 꺼져 있고, 주소와 함께 직접 켜야 합니다.
 
 ```bash
 flinktop --url http://jobmanager:8081 --allow-actions
 ```
 
 켜면 맨 위 줄에 `ACTIONS ON`이 나옵니다. job을 열고 `x`를 누른 뒤 `j`와 `k`로 고르세요.
-클러스터와 job, 일어날 수 있는 일을 먼저 보여 주고, `yes`를 입력해야 요청을 보냅니다. job을 중지하려면 job id 앞
+클러스터와 job, 일어날 수 있는 일을 먼저 보여 주고, `yes`를 입력해야 요청을 보냅니다. job을 중지하거나 취소하려면 job id 앞
 6자를 입력해야 합니다. application mode에서처럼 앞 6자가 모두 `0`이면 job 이름을 입력합니다.
 
 - 요청을 스스로 다시 보내지 않습니다. 응답을 받지 못하면 `unknown`으로 표시하고, 보내기 전에 정한 id로 결과를 계속
-  조회합니다. 결과를 알 때까지는 `x`에서 같은 요청을 같은 id로 다시 보낼 수 있습니다.
-- 작업이 끝나기 전에는 flinktop에서 같은 job에 다른 작업을 시작할 수 없습니다.
+  조회합니다. 결과를 알 때까지는 `x`에서 같은 요청을 같은 id로 다시 보낼 수 있습니다. 취소에는
+  id가 없으므로 job 상태로 확인하고, 결과를 모르는 동안에도 `x`에서 모든 작업을 고를 수 있습니다.
+- 작업이 끝나기 전에는 flinktop에서 같은 job에 다른 작업을 시작할 수 없습니다. 취소만 예외입니다.
 - 종료하면 보낸 작업의 job, id, 결과를 터미널에 출력합니다. flinktop을 종료해도 작업은 멈추지 않습니다.
 - 이 요청에는 환경 변수로 설정한 proxy를 쓰지 않습니다.
 
@@ -104,7 +105,12 @@ savepoint는 클러스터에 설정된 경로에 canonical 형식으로 저장�
 중지는 이런 savepoint를 만든 뒤 job을 끝냅니다. 끝난 job은 저절로 다시 시작하지 않습니다. savepoint가 있고 job이
 끝난 것까지 확인해야 성공으로 표시합니다. application mode의 클러스터는 job과 함께 내려가므로 savepoint만 확인될
 수 있습니다. 이때는 savepoint 위치와 함께 job이 끝난 것은 보지 못했다고 표시합니다. `web.cancel.enable: false`인
-클러스터에서는 중지하지 않습니다.
+클러스터에서는 중지도 취소도 하지 않습니다.
+
+취소는 savepoint 없이 job을 바로 끝냅니다. job이 `RETAIN_ON_CANCELLATION`으로 설정되지 않았다면 Flink가 체크포인트를
+지우므로 상태를 잃습니다. 확인 창에서 지워지는지와 마지막 체크포인트가 얼마나 지난 것인지 알려 줍니다. savepoint를 만드는
+중일 수 있으면 취소로 그것도 잃으므로, 한 번 더 묻고 `lose it`을 입력받습니다. job이 `CANCELED`가 되어야 성공으로
+표시합니다. 이를 보기 전에 클러스터가 함께 내려가면 `unknown`으로 남습니다.
 
 ### 키
 

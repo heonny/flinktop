@@ -84,8 +84,8 @@ cluster.
 
 ### Actions
 
-flinktop can trigger a checkpoint, take a savepoint, and stop a job with a savepoint. This is
-off unless you ask for it, together with the address:
+flinktop can trigger a checkpoint, take a savepoint, stop a job with a savepoint, and cancel
+a job without one. This is off unless you ask for it, together with the address:
 
 ```bash
 flinktop --url http://jobmanager:8081 --allow-actions
@@ -93,13 +93,14 @@ flinktop --url http://jobmanager:8081 --allow-actions
 
 The header line then says `ACTIONS ON`. Open a job, press `x` and choose with `j` and `k`.
 flinktop shows the cluster, the job and what can happen, and sends the request once you have
-typed what it asks for: `yes`, or to stop a job the first six characters of its id. Where
+typed what it asks for: `yes`, or to stop or cancel a job the first six characters of its id. Where
 those are all zeros, as they can be in application mode, it asks for the job's name.
 
 - It never repeats a request by itself. If the answer gets lost, it says `unknown` and keeps asking
   Flink for the outcome, by an id chosen before sending. Until that is known, `x` offers to
-  send the same request again under the same id.
-- Until an action is over, the job takes no other from flinktop.
+  send the same request again under the same id. A cancel has no id: flinktop watches the state
+  of the job instead, and `x` offers every action again.
+- Until an action is over, the job takes no other from flinktop, except a cancel.
 - When you quit, it prints what it sent, with the job, the id and the outcome. Quitting does
   not stop an action.
 - It takes no proxy from the environment for these requests.
@@ -117,7 +118,14 @@ Stopping takes such a savepoint and ends the job, which nothing starts again by 
 as succeeded once the savepoint is there and the job has finished. A cluster in application
 mode shuts down with its job, so flinktop may see only the savepoint. It then shows where that is
 and says that it did not see the job finish. With `web.cancel.enable: false`, flinktop refuses
-to stop a job.
+to stop or cancel a job.
+
+Canceling ends the job at once, without a savepoint. Unless the job is set to
+`RETAIN_ON_CANCELLATION`, Flink deletes its checkpoints then, and its state is lost. The question
+says whether that is so, and how old the latest checkpoint was when it was read. If a savepoint may still be being
+taken, canceling loses it, so flinktop asks a second time and wants `lose it` typed. It counts as
+succeeded once the job is `CANCELED`. If the cluster shuts down with the job before that is seen,
+it stays `unknown`.
 
 ### Keys
 

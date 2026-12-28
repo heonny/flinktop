@@ -142,7 +142,7 @@ in Korean, holds the safety requirements and what was measured. One stage at a t
 1. Trigger a checkpoint, with everything that keeps an action from going wrong. Done.
 2. Take a savepoint. Done.
 3. Stop with savepoint. Done.
-4. Cancel a job.
+4. Cancel a job. Done.
 5. Rescale, for the Adaptive Scheduler.
 
 Not planned: submitting and deleting jars, shutting down the cluster, deleting savepoints.
