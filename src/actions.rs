@@ -19,16 +19,18 @@ use confirm::Confirmed;
 pub enum Action {
     Checkpoint,
     Savepoint,
+    Stop,
 }
 
 impl Action {
     /// In the order of the menu, the least harmful first.
-    pub const ALL: [Self; 2] = [Self::Checkpoint, Self::Savepoint];
+    pub const ALL: [Self; 3] = [Self::Checkpoint, Self::Savepoint, Self::Stop];
 
     pub fn title(self) -> &'static str {
         match self {
             Self::Checkpoint => "Trigger a checkpoint",
             Self::Savepoint => "Take a savepoint",
+            Self::Stop => "Stop with savepoint",
         }
     }
 
@@ -36,6 +38,7 @@ impl Action {
         match self {
             Self::Checkpoint => "checkpoint",
             Self::Savepoint => "savepoint",
+            Self::Stop => "stop with savepoint",
         }
     }
 }
@@ -63,36 +66,65 @@ pub struct Facts {
     /// Where the cluster puts savepoints. `Err` when it could not be read, `Ok(None)` when
     /// it is not set.
     pub savepoint_dir: Result<Option<String>, String>,
+    /// `Err` when they could not be read.
+    pub snapshots: Result<Snapshots, String>,
+    /// Whether the cluster lets its web page stop jobs. The REST API of Flink 2.0 and 2.3
+    /// stops them all the same.
+    pub allows_stop: Result<bool, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Snapshots {
     /// Savepoints being taken now, whoever asked for them. Flink lists only its latest
-    /// checkpoints, so there can be more. `Err` when it could not be read.
-    pub running_savepoints: Result<usize, String>,
+    /// checkpoints, so there can be more.
+    pub running_savepoints: usize,
+    /// The savepoint or retained checkpoint the job started from last.
+    pub restored_from: Option<String>,
 }
 
 impl Facts {
     /// Why the action cannot be offered.
     pub fn refusal(&self, action: Action) -> Option<String> {
-        let noun = action.noun();
+        let taken = match action {
+            Action::Checkpoint => "checkpoint",
+            Action::Savepoint | Action::Stop => "savepoint",
+        };
         if self.job_type != "STREAMING" {
-            return Some(format!("Only a streaming job takes {noun}s."));
+            return Some(format!("Only a streaming job takes {taken}s."));
         }
         if self.state != "RUNNING" {
             return Some(format!(
-                "The job is {}. Only a RUNNING job can take a {noun}.",
+                "The job is {}. Only a RUNNING job can take a {taken}.",
                 self.state
             ));
+        }
+        if action == Action::Stop {
+            match &self.allows_stop {
+                Ok(true) => {}
+                Ok(false) => {
+                    return Some(
+                        "The cluster does not allow it: web.cancel.enable is false.".into(),
+                    );
+                }
+                Err(error) => {
+                    return Some(format!(
+                        "Could not read whether the cluster allows it. {error}"
+                    ));
+                }
+            }
         }
         match (action, &self.savepoint_dir) {
             (Action::Checkpoint, _) => self
                 .tolerable_failures
                 .is_none()
                 .then(|| "Checkpoints are off for this job.".into()),
-            (Action::Savepoint, Ok(Some(_))) => None,
-            (Action::Savepoint, Ok(None)) => Some(
+            (Action::Savepoint | Action::Stop, Ok(Some(_))) => None,
+            (Action::Savepoint | Action::Stop, Ok(None)) => Some(
                 "The cluster has no directory for savepoints. Set \
                  execution.checkpointing.savepoint-dir in its configuration."
                     .into(),
             ),
-            (Action::Savepoint, Err(error)) => Some(format!(
+            (Action::Savepoint | Action::Stop, Err(error)) => Some(format!(
                 "Could not read where the cluster puts savepoints. {error}"
             )),
         }
@@ -105,6 +137,12 @@ pub enum Progress {
     Running,
     /// Whether Flink received or finished it cannot be told. Never shown as a failure.
     Unknown(String),
+    /// The savepoint of a stop is there, but the job was not seen to have finished. It stays
+    /// so when the cluster shuts down with the job, as in application mode.
+    Saved {
+        location: String,
+        job_state: String,
+    },
     Succeeded(String),
     Failed {
         cause: String,
@@ -143,8 +181,30 @@ struct CheckpointConfigAnswer {
 }
 
 #[derive(Deserialize)]
+struct WebAnswer {
+    features: Features,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct Features {
+    web_cancel: bool,
+}
+
+#[derive(Deserialize)]
 struct CheckpointsAnswer {
     history: Vec<CheckpointAnswer>,
+    latest: Option<LatestAnswer>,
+}
+
+#[derive(Deserialize)]
+struct LatestAnswer {
+    restored: Option<RestoredAnswer>,
+}
+
+#[derive(Deserialize)]
+struct RestoredAnswer {
+    external_path: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -239,7 +299,7 @@ impl Actions {
                 is_on.then_some(config.tolerable_failed_checkpoints)
             }
         };
-        let running_savepoints = self.running_savepoints(jid);
+        let snapshots = self.snapshots(jid);
         let options = self
             .read::<Vec<OptionAnswer>>("/jobmanager/config")
             .map(|options| options.into_iter().map(|o| (o.key, o.value)).collect());
@@ -254,18 +314,30 @@ impl Actions {
             cluster_id: options.as_ref().map(cluster_id).map_err(String::clone),
             tolerable_failures,
             savepoint_dir: options.as_ref().map(savepoint_dir).map_err(String::clone),
-            running_savepoints,
+            snapshots,
+            allows_stop: self
+                .read::<WebAnswer>("/config")
+                .map(|web| web.features.web_cancel),
         })
     }
 
-    fn running_savepoints(&self, jid: &str) -> Result<usize, String> {
+    fn snapshots(&self, jid: &str) -> Result<Snapshots, String> {
         match self.get(&format!("/jobs/{jid}/checkpoints"))? {
-            (404, _) => Ok(0),
+            // A job without a checkpoint coordinator.
+            (404, _) => Ok(Snapshots {
+                running_savepoints: 0,
+                restored_from: None,
+            }),
             answer => {
-                let CheckpointsAnswer { history } = parse(answer)?;
+                let CheckpointsAnswer { history, latest } = parse(answer)?;
                 let is_running =
                     |c: &&CheckpointAnswer| c.is_savepoint && c.status == "IN_PROGRESS";
-                Ok(history.iter().filter(is_running).count())
+                let restored = latest.and_then(|latest| latest.restored?.external_path);
+                Ok(Snapshots {
+                    running_savepoints: history.iter().filter(is_running).count(),
+                    // Flink puts `<checkpoint-not-externally-addressable>` for its own.
+                    restored_from: restored.filter(|path| path.contains('/')),
+                })
             }
         }
     }
@@ -273,29 +345,57 @@ impl Actions {
     /// Sends the request once, then asks how it went until that is certain or `report`
     /// returns false.
     pub fn run(&self, confirmed: &Confirmed, report: impl Fn(Progress) -> bool) {
-        let jid = &confirmed.target().jid;
-        let trigger_id = confirmed.trigger_id();
         let sent = self.send(confirmed);
         let accepted = sent == Progress::Running;
         if !report(sent.clone()) || sent.is_final() {
             return;
         }
+        let mut saved: Option<String> = None;
         for attempt in 0.. {
             thread::sleep(self.pause * pause_factor(attempt));
-            let progress = match self.get(&status_path(confirmed.action(), jid, trigger_id)) {
-                Ok((200, body)) => self.outcome(confirmed.action(), jid, &body),
-                // Also the answer of a JobManager that took over and never heard of it.
-                Ok((404, _)) if accepted => {
-                    Progress::Unknown("Flink no longer knows this request".into())
-                }
-                Ok((404, _)) => Progress::Unknown("Flink does not know this request".into()),
-                Ok((status, _)) => Progress::Unknown(format!("Flink answered {status}")),
-                Err(error) => Progress::Unknown(error),
+            let progress = match &saved {
+                // Asked for no more: a cluster that shuts down with the job answers once.
+                Some(location) => self.stopped(confirmed.target(), location),
+                None => self.ask(confirmed, accepted),
             };
+            if let Progress::Saved { location, .. } = &progress {
+                saved = Some(location.clone());
+            }
             let is_final = progress.is_final();
             if !report(progress) || is_final {
                 return;
             }
+        }
+    }
+
+    fn ask(&self, confirmed: &Confirmed, accepted: bool) -> Progress {
+        let jid = &confirmed.target().jid;
+        let path = status_path(confirmed.action(), jid, confirmed.trigger_id());
+        match self.get(&path) {
+            Ok((200, body)) => self.outcome(confirmed.action(), confirmed.target(), &body),
+            // Also the answer of a JobManager that took over and never heard of it.
+            Ok((404, _)) if accepted => {
+                Progress::Unknown("Flink no longer knows this request".into())
+            }
+            Ok((404, _)) => Progress::Unknown("Flink does not know this request".into()),
+            Ok((status, _)) => Progress::Unknown(format!("Flink answered {status}")),
+            Err(error) => Progress::Unknown(error),
+        }
+    }
+
+    /// What became of a job whose savepoint for stopping is there.
+    fn stopped(&self, target: &Target, location: &str) -> Progress {
+        let job_state = self.job_state(target);
+        match job_state.as_str() {
+            "FINISHED" => Progress::Succeeded(location.to_owned()),
+            "FAILED" | "CANCELED" => Progress::Failed {
+                cause: format!("the savepoint is at {location}, but the job did not finish"),
+                job_state,
+            },
+            _ => Progress::Saved {
+                location: location.to_owned(),
+                job_state,
+            },
         }
     }
 
@@ -312,6 +412,15 @@ impl Actions {
                 serde_json::json!({
                     "target-directory": confirmed.savepoint_dir(),
                     "cancel-job": false,
+                    "formatType": "CANONICAL",
+                    "triggerId": trigger_id,
+                }),
+            ),
+            Action::Stop => (
+                format!("/jobs/{}/stop", confirmed.target().jid),
+                serde_json::json!({
+                    "targetDirectory": confirmed.savepoint_dir(),
+                    "drain": false,
                     "formatType": "CANONICAL",
                     "triggerId": trigger_id,
                 }),
@@ -335,7 +444,7 @@ impl Actions {
             Ok((status @ 300..=499, body)) if !confirmed.is_resend() && status != 408 => {
                 Progress::Rejected {
                     why: format!("{status} {}", first_error(&body)),
-                    job_state: self.job_state(&confirmed.target().jid),
+                    job_state: self.job_state(confirmed.target()),
                 }
             }
             Ok((status, body)) => Progress::Unknown(format!("{status} {}", first_error(&body))),
@@ -344,7 +453,7 @@ impl Actions {
     }
 
     /// Flink says `COMPLETED` of a failed action too.
-    fn outcome(&self, action: Action, jid: &str, body: &str) -> Progress {
+    fn outcome(&self, action: Action, target: &Target, body: &str) -> Progress {
         let answer: StatusAnswer = match serde_json::from_str(body) {
             Ok(answer) => answer,
             Err(error) => return Progress::Unknown(format!("unexpected answer: {error}")),
@@ -358,29 +467,46 @@ impl Actions {
                     failure: Some(failure),
                     ..
                 }),
-            ) => Progress::Failed {
-                cause: failure
-                    .stack_trace
-                    .or(failure.class)
-                    .unwrap_or_else(|| "Flink gave no reason".into()),
-                job_state: self.job_state(jid),
-            },
+            ) => {
+                if action == Action::Stop {
+                    // The job may have ended by it, and Flink's answer about the job was seen
+                    // to be up to 3 s old.
+                    thread::sleep(self.pause * 4);
+                }
+                Progress::Failed {
+                    cause: failure
+                        .stack_trace
+                        .or(failure.class)
+                        .unwrap_or_else(|| "Flink gave no reason".into()),
+                    job_state: self.job_state(target),
+                }
+            }
             ("COMPLETED", Some(operation)) => {
                 let result = match action {
                     Action::Checkpoint => {
                         operation.checkpoint_id.map(|id| format!("checkpoint {id}"))
                     }
-                    Action::Savepoint => operation.location.filter(|location| !location.is_empty()),
+                    Action::Savepoint | Action::Stop => {
+                        operation.location.filter(|location| !location.is_empty())
+                    }
                 };
-                result.map_or_else(no_result, Progress::Succeeded)
+                match result {
+                    None => no_result(),
+                    Some(location) if action == Action::Stop => self.stopped(target, &location),
+                    Some(result) => Progress::Succeeded(result),
+                }
             }
             _ => no_result(),
         }
     }
 
-    fn job_state(&self, jid: &str) -> String {
-        self.read::<JobAnswer>(&format!("/jobs/{jid}"))
-            .map_or_else(|_| "unknown".into(), |job| job.state)
+    /// `unknown` also when another job has taken the id, as after a new deployment in
+    /// application mode, or when the job was started anew.
+    fn job_state(&self, target: &Target) -> String {
+        let job = self.read::<JobAnswer>(&format!("/jobs/{}", target.jid));
+        job.ok()
+            .filter(|job| job.name == target.name && job.start_time == target.start_time)
+            .map_or_else(|| "unknown".into(), |job| job.state)
     }
 
     fn get(&self, path: &str) -> Result<(u16, String), String> {
@@ -414,7 +540,7 @@ pub fn new_trigger_id() -> Result<String, String> {
 fn status_path(action: Action, jid: &str, trigger_id: &str) -> String {
     match action {
         Action::Checkpoint => format!("/jobs/{jid}/checkpoints/{trigger_id}"),
-        Action::Savepoint => format!("/jobs/{jid}/savepoints/{trigger_id}"),
+        Action::Savepoint | Action::Stop => format!("/jobs/{jid}/savepoints/{trigger_id}"),
     }
 }
 
@@ -548,7 +674,11 @@ pub(crate) mod tests {
             cluster_id: Ok(None),
             tolerable_failures: Some(0),
             savepoint_dir: Ok(Some("s3://sp".into())),
-            running_savepoints: Ok(0),
+            snapshots: Ok(Snapshots {
+                running_savepoints: 0,
+                restored_from: None,
+            }),
+            allows_stop: Ok(true),
         }
     }
 
@@ -776,9 +906,11 @@ pub(crate) mod tests {
                     200,
                     r#"{"history":[{"is_savepoint":true,"status":"IN_PROGRESS"},
                         {"is_savepoint":false,"status":"IN_PROGRESS"},
-                        {"is_savepoint":true,"status":"COMPLETED"}]}"#
+                        {"is_savepoint":true,"status":"COMPLETED"}],
+                        "latest":{"restored":{"external_path":"s3://sp/0"}}}"#
                         .into(),
                 )),
+                "GET /config" => Some((200, r#"{"features":{"web-cancel":false}}"#.into())),
                 r if r.ends_with("/jobmanager/config") => Some((
                     200,
                     r#"[{"key":"kubernetes.cluster-id","value":"prod"},
@@ -794,7 +926,11 @@ pub(crate) mod tests {
             read(r#"{"name":"orders","state":"RUNNING","start-time":7,"job-type":"STREAMING"}"#);
         let expected = Facts {
             cluster_id: Ok(Some("prod".into())),
-            running_savepoints: Ok(1),
+            snapshots: Ok(Snapshots {
+                running_savepoints: 1,
+                restored_from: Some("s3://sp/0".into()),
+            }),
+            allows_stop: Ok(false),
             ..facts()
         };
         assert_eq!(known, Ok(expected));
@@ -823,7 +959,8 @@ pub(crate) mod tests {
         assert_eq!(on.tolerable_failures, Some(2));
         assert!(on.cluster_id.is_err(), "unread is not unset");
         assert!(on.savepoint_dir.is_err(), "unread is not unset");
-        assert!(on.running_savepoints.is_err(), "unread is not none");
+        assert!(on.snapshots.is_err(), "unread is not none");
+        assert!(on.allows_stop.is_err(), "unread is not allowed");
         assert!(off(read(404, "{}")));
         assert!(off(read(
             200,
@@ -961,6 +1098,144 @@ pub(crate) mod tests {
                 job_state: "unknown".into(),
             }
         );
+    }
+
+    #[test]
+    fn offers_a_stop_only_where_the_cluster_allows_it_and_a_savepoint_can_be_put() {
+        let refusal = |change: fn(&mut Facts)| {
+            let mut facts = facts();
+            change(&mut facts);
+            facts.refusal(Action::Stop)
+        };
+        assert_eq!(refusal(|_| {}), None);
+        for change in [
+            (|f| f.state = "RESTARTING".into()) as fn(&mut Facts),
+            |f| f.job_type = "BATCH".into(),
+            |f| f.savepoint_dir = Ok(None),
+            |f| f.savepoint_dir = Err("503".into()),
+            |f| f.allows_stop = Err("503".into()),
+        ] {
+            assert!(refusal(change).is_some());
+        }
+        let forbidden = refusal(|f| f.allows_stop = Ok(false)).unwrap();
+        assert!(forbidden.contains("web.cancel.enable"));
+    }
+
+    /// Stops a job. Each answer about the request comes from `asked`, and about the job from
+    /// `jobs`, whose last one stays. `None` hangs up.
+    fn stop(
+        asked: &'static str,
+        jobs: &'static [Option<&'static str>],
+    ) -> (Vec<Progress>, Requests) {
+        let (count, was_asked) = (Mutex::new(0), Mutex::new(false));
+        run_logged(Action::Stop, false, move |request| {
+            if request.starts_with("POST") {
+                return accepted();
+            }
+            if request == format!("GET /jobs/{JID}/savepoints/{TRIGGER}") {
+                // As a cluster that shuts down with the job, it answers this once.
+                if std::mem::replace(&mut *was_asked.lock().unwrap(), true) {
+                    return None;
+                }
+                let body = format!(r#"{{"status":{{"id":"COMPLETED"}},"operation":{asked}}}"#);
+                return Some((200, body));
+            }
+            let mut count = count.lock().unwrap();
+            let state = jobs[(*count).min(jobs.len() - 1)]?;
+            *count += 1;
+            let body = format!(
+                r#"{{"name":"orders","state":"{state}","start-time":7,"job-type":"STREAMING"}}"#
+            );
+            Some((200, body))
+        })
+    }
+
+    const LOCATION: &str = r#"{"location":"s3://sp/1"}"#;
+
+    #[test]
+    fn a_stop_has_succeeded_only_once_the_job_finished() {
+        let (seen, requests) = stop(LOCATION, &[Some("RUNNING"), Some("FINISHED")]);
+        let saved = Progress::Saved {
+            location: "s3://sp/1".into(),
+            job_state: "RUNNING".into(),
+        };
+        let succeeded = Progress::Succeeded("s3://sp/1".into());
+        assert_eq!(seen, [Progress::Running, saved, succeeded]);
+
+        let requests = requests.lock().unwrap();
+        let body = requests[0]
+            .strip_prefix(&format!("POST /jobs/{JID}/stop "))
+            .unwrap();
+        let expected = serde_json::json!({
+            "targetDirectory": "s3://sp",
+            "drain": false,
+            "formatType": "CANONICAL",
+            "triggerId": TRIGGER,
+        });
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(body).unwrap(),
+            expected
+        );
+        assert_eq!(requests.iter().filter(|r| r.starts_with("POST")).count(), 1);
+    }
+
+    #[test]
+    fn the_place_of_the_savepoint_survives_a_cluster_that_shuts_down_with_the_job() {
+        let (seen, _) = stop(LOCATION, &[Some("RUNNING"), None]);
+        let gone = Progress::Saved {
+            location: "s3://sp/1".into(),
+            job_state: "unknown".into(),
+        };
+        // `serve` hangs up on the second question about the job.
+        assert_eq!(seen[2], gone);
+    }
+
+    #[test]
+    fn the_state_of_another_job_under_the_same_id_proves_nothing() {
+        for job in [
+            r#"{"name":"orders","state":"FINISHED","start-time":8,"job-type":"STREAMING"}"#,
+            r#"{"name":"payments","state":"FAILED","start-time":7,"job-type":"STREAMING"}"#,
+        ] {
+            let (actions, _) = serve(move |_| Some((200, job.into())));
+            let seen = actions.stopped(&facts().target, "s3://sp/1");
+            let saved = Progress::Saved {
+                location: "s3://sp/1".into(),
+                job_state: "unknown".into(),
+            };
+            assert_eq!(seen, saved);
+        }
+    }
+
+    #[test]
+    fn the_state_after_a_failed_stop_is_not_read_at_once() {
+        let (mut actions, _) = serve(|_| None);
+        actions.pause = Duration::from_millis(20);
+        let failure = r#"{"status":{"id":"COMPLETED"},
+            "operation":{"failure-cause":{"class":"X","stack-trace":"boom"}}}"#;
+        let started = std::time::Instant::now();
+        actions.outcome(Action::Stop, &facts().target, failure);
+        assert!(started.elapsed() >= actions.pause * 4);
+    }
+
+    #[test]
+    fn a_stop_that_ends_otherwise_is_a_failure() {
+        for state in ["FAILED", "CANCELED"] {
+            let jobs: &'static [_] = if state == "FAILED" {
+                &[Some("FAILED")]
+            } else {
+                &[Some("CANCELED")]
+            };
+            let (seen, _) = stop(LOCATION, jobs);
+            let Progress::Failed { cause, job_state } = &seen[1] else {
+                panic!("{seen:?}");
+            };
+            assert!(cause.contains("s3://sp/1") && job_state == state);
+        }
+        let failure = r#"{"failure-cause":{"class":"X","stack-trace":"boom"}}"#;
+        let (seen, _) = stop(failure, &[Some("FINISHED")]);
+        assert!(matches!(&seen[1], Progress::Failed { cause, .. } if cause == "boom"));
+        let (seen, _) = stop("{}", &[Some("FINISHED")]);
+        assert!(matches!(seen[1], Progress::Unknown(_)), "no proof");
     }
 
     #[test]

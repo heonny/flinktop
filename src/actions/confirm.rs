@@ -4,6 +4,7 @@
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use unicode_width::UnicodeWidthChar;
 
 use super::{Action, Facts, Target};
 
@@ -170,8 +171,16 @@ impl Dialog {
 
     /// What to type to confirm.
     pub fn password(&self) -> &str {
+        const LENGTH: usize = 6;
+        let Target { jid, name, .. } = &self.target;
         match self.action {
             Action::Checkpoint | Action::Savepoint => "yes",
+            Action::Stop => match jid.get(..LENGTH) {
+                // Such ids are the same on many clusters.
+                Some(start) if start.bytes().any(|b| b != b'0') => start,
+                _ if can_be_typed_as_shown(name) => name,
+                _ => jid,
+            },
         }
     }
 
@@ -269,6 +278,11 @@ impl Dialog {
         };
         None
     }
+}
+
+fn can_be_typed_as_shown(name: &str) -> bool {
+    let is_visible = |ch: char| ch.width().is_some_and(|width| width > 0);
+    !name.is_empty() && name == name.trim() && name.chars().all(is_visible)
 }
 
 #[cfg(test)]
@@ -424,10 +438,11 @@ mod tests {
         assert_eq!(dialog.action(), Action::Checkpoint);
         dialog.handle_key(KeyCode::Up.into(), now);
         assert_eq!(dialog.action(), Action::Checkpoint);
-        for _ in 0..2 {
+        for action in [Action::Savepoint, Action::Stop, Action::Stop] {
             dialog.handle_key(KeyCode::Char('j').into(), now);
-            assert_eq!(dialog.action(), Action::Savepoint);
+            assert_eq!(dialog.action(), action);
         }
+        dialog.handle_key(KeyCode::Char('k').into(), now);
         dialog.handle_key(KeyCode::Enter.into(), now);
         dialog.apply(Ok(facts()));
         dialog.drawn(true, now);
@@ -439,6 +454,45 @@ mod tests {
         let confirmed = dialog.apply(Ok(facts())).unwrap();
         assert_eq!(confirmed.action(), Action::Savepoint);
         assert_eq!(confirmed.savepoint_dir(), Some("s3://sp"));
+    }
+
+    #[test]
+    fn a_stop_takes_the_start_of_the_job_id_and_nothing_else() {
+        let now = Instant::now();
+        let later = now + DEAF_FOR;
+        let ask = |jid: &str, name: &str| {
+            let mut facts = facts();
+            facts.target.jid = jid.into();
+            facts.target.name = name.into();
+            let mut dialog = Dialog::new(facts.target.clone(), TRIGGER.into(), None);
+            for key in [KeyCode::Down, KeyCode::Down, KeyCode::Enter] {
+                dialog.handle_key(key.into(), now);
+            }
+            dialog.apply(Ok(facts));
+            dialog.drawn(true, now);
+            dialog
+        };
+        let jid = facts().target.jid;
+        for wrong in ["", "yes", "3f9a1", "3F9A1C", "orders", &jid] {
+            let reaction = answer(&mut ask(&jid, "orders"), wrong, later);
+            assert_eq!(reaction, Reaction::None, "{wrong}");
+        }
+        let mut dialog = ask(&jid, "orders");
+        assert_eq!(answer(&mut dialog, "3f9a1c", later), Reaction::ReadFacts);
+        assert_eq!(dialog.apply(Ok(facts())).unwrap().action(), Action::Stop);
+
+        let zeros = "0".repeat(32);
+        for wrong in ["", "000000"] {
+            let reaction = answer(&mut ask(&zeros, "orders"), wrong, later);
+            assert_eq!(reaction, Reaction::None, "{wrong}");
+        }
+        let mut dialog = ask(&zeros, "orders");
+        assert_eq!(answer(&mut dialog, "orders", later), Reaction::ReadFacts);
+        for name in ["", " ", "orders ", "or\tders", "or\u{200b}ders"] {
+            let mut unclear = ask(&zeros, name);
+            assert_eq!(answer(&mut unclear, name, later), Reaction::None);
+            assert_eq!(answer(&mut unclear, &zeros, later), Reaction::ReadFacts);
+        }
     }
 
     #[test]

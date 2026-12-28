@@ -36,6 +36,10 @@ impl Report {
             Progress::Sending => "sending".into(),
             Progress::Running => "running".into(),
             Progress::Unknown(why) => format!("unknown whether it ran: {why}"),
+            Progress::Saved {
+                location,
+                job_state,
+            } => format!("saved, job is {job_state}, not seen to finish yet: {location}"),
             Progress::Succeeded(result) => format!("succeeded: {result}"),
             Progress::Failed { cause, job_state } => {
                 format!("failed, job is {job_state}: {}", root_cause(cause))
@@ -164,13 +168,16 @@ impl Desk {
     }
 
     /// After sending again, two threads ask about the same request. What the older one
-    /// finds out in the end holds for both, its doubts do not.
+    /// finds out in the end holds for both, its doubts do not. Nor may a doubt hide where a
+    /// savepoint is.
     fn apply_progress(&mut self, sending: u64, trigger_id: &str, progress: Progress) {
         let mut reports = self.reports.iter_mut();
         let report = reports.find(|r| r.trigger_id == trigger_id);
+        let is_saved = |p: &Progress| matches!(p, Progress::Saved { .. });
+        let is_certain = progress.is_final() || is_saved(&progress);
         if let Some(report) = report
             && !report.progress.is_final()
-            && (report.sending == sending || progress.is_final())
+            && (is_certain || report.sending == sending && !is_saved(&report.progress))
         {
             report.progress = progress;
         }
@@ -438,6 +445,27 @@ mod tests {
         desk.apply_progress(1, "1", end.clone());
         desk.apply_progress(2, "1", Progress::Unknown(String::new()));
         assert_eq!(desk.reports[0].progress, end);
+    }
+
+    #[test]
+    fn a_doubt_does_not_hide_where_a_savepoint_is() {
+        let (mut desk, _) = desk(|| None);
+        desk.reports.push(report("1", Progress::Running));
+        desk.reports[0].sending = 2;
+        let saved = Progress::Saved {
+            location: "s3://sp/1".into(),
+            job_state: "unknown".into(),
+        };
+        desk.apply_progress(1, "1", saved.clone());
+        desk.apply_progress(2, "1", Progress::Unknown("gone".into()));
+        assert_eq!(desk.reports[0].progress, saved);
+        assert!(desk.farewell().contains("s3://sp/1"));
+        assert!(desk.holds_quit());
+
+        desk.open(facts().target);
+        assert!(matches!(stage(&desk), Stage::Refused(_)));
+        desk.apply_progress(1, "1", Progress::Succeeded("s3://sp/1".into()));
+        assert!(matches!(desk.reports[0].progress, Progress::Succeeded(_)));
     }
 
     #[test]

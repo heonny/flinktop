@@ -234,3 +234,29 @@ case $image in
         ;;
 esac
 expect_changes "one request for one savepoint" 5
+
+# A failed savepoint restarts the job on some versions, and only a running one can be stopped.
+sleep 3
+expect "the job runs" 'RUNNING +duration'
+press x j j Enter
+expect "the question says that the job ends" 'then stops'
+expect "and asks for the job id" "Type $(echo "$job" | cut -c1-6) and enter"
+sleep 0.7
+press y e s Enter
+expect "yes does not stop a job" 'That does not match'
+expect_changes "nor is anything sent" 5
+# shellcheck disable=SC2046
+press $(echo "$job" | cut -c1-6 | sed 's/./& /g') Enter
+state() {
+    python3 -c 'import json, sys, urllib.request as u
+print(json.load(u.urlopen(f"http://{sys.argv[1]}:8081/jobs/{sys.argv[2]}"))["state"])' "$address" "$job"
+}
+case $image in
+    *:2.0* | *:2.1*) expect "a failed stop is a failure" 'stop with savepoint failed, job is [A-Z]+' ;;
+    *)
+        expect "stop" 'stop with savepoint succeeded: file:/savepoints/savepoint-'
+        [ "$(state)" = FINISHED ] || fail "the job is $(state), not FINISHED"
+        echo "ok   the job has finished"
+        ;;
+esac
+expect_changes "one request for one stop" 6

@@ -26,7 +26,9 @@ fn report_line(report: &Report) -> Line<'static> {
     let color = match &report.progress {
         Progress::Succeeded(_) => Color::Green,
         Progress::Failed { .. } | Progress::Rejected { .. } => Color::Red,
-        Progress::Sending | Progress::Running | Progress::Unknown(_) => Color::Yellow,
+        Progress::Sending | Progress::Running | Progress::Unknown(_) | Progress::Saved { .. } => {
+            Color::Yellow
+        }
     };
     Line::styled(format!(" {}", report.summary()), Style::new().fg(color))
 }
@@ -157,12 +159,22 @@ fn question(dialog: &Dialog, facts: &Facts) -> Vec<Line<'static>> {
                 _ => "How many failed checkpoints this job tolerates is unknown.".into(),
             });
         }
-        Action::Savepoint => {
-            lines.push("The job keeps running and takes one savepoint now.".into());
+        Action::Savepoint | Action::Stop => {
+            if dialog.action() == Action::Stop {
+                let text = "The job takes a savepoint and then stops. Nothing starts it again by \
+                            itself.";
+                lines.push(text.yellow().bold().into());
+                let text = "A cluster in application mode shuts down with it.";
+                lines.push(text.into());
+            } else {
+                lines.push("The job keeps running and takes one savepoint now.".into());
+            }
             let dir = facts.savepoint_dir.as_ref().ok().and_then(Option::as_deref);
             let dir = dir.unwrap_or("unknown");
             lines.push(format!("It is written to {dir}, in the canonical format.").into());
-            lines.push("Flink never deletes it by itself.".into());
+            lines.push(
+                "Flink keeps it, unless a job is later restored from it and claims it.".into(),
+            );
             if may_be_a_local_disk(dir) {
                 let text = "That may be a disk of one machine only. Unless all machines of the \
                             cluster share it, the savepoint cannot be restored.";
@@ -177,11 +189,21 @@ fn question(dialog: &Dialog, facts: &Facts) -> Vec<Line<'static>> {
             }
         }
     }
-    match &facts.running_savepoints {
-        Ok(0) => {}
-        Ok(_) => {
-            let text = "A savepoint of this job is already being taken, maybe by someone else.";
-            lines.push(text.yellow().into());
+    match &facts.snapshots {
+        Ok(snapshots) => {
+            if snapshots.running_savepoints > 0 {
+                let text = "A savepoint of this job is already being taken, maybe by someone else.";
+                lines.push(text.yellow().into());
+            }
+            if dialog.action() == Action::Stop
+                && let Some(path) = &snapshots.restored_from
+            {
+                let text = format!(
+                    "It was restored from {path}. If it was started to claim that, Flink deletes \
+                     it."
+                );
+                lines.push(text.yellow().into());
+            }
         }
         Err(_) => lines.push("Whether a savepoint is being taken now is unknown.".into()),
     }
@@ -216,6 +238,7 @@ mod tests {
     use ratatui::crossterm::event::KeyCode;
 
     use super::*;
+    use crate::actions::Snapshots;
 
     fn draw(width: u16, height: u16, is_resend: bool, facts: Facts) -> (bool, String) {
         let resend = is_resend.then_some(Action::Checkpoint);
@@ -306,15 +329,53 @@ mod tests {
     }
 
     #[test]
+    fn the_stop_question_says_that_the_job_ends_and_what_to_type() {
+        let mut dialog = Dialog::new(facts().target, "abc123".into(), None);
+        for _ in 0..2 {
+            dialog.handle_key(KeyCode::Down.into(), std::time::Instant::now());
+        }
+        let local = Facts {
+            savepoint_dir: Ok(Some("file:///sp".into())),
+            tolerable_failures: None,
+            snapshots: Ok(Snapshots {
+                running_savepoints: 1,
+                restored_from: Some("file:///sp/0".into()),
+            }),
+            ..facts()
+        };
+        let (fits, screen) = draw_question(80, 24, dialog, local);
+        assert!(fits, "{screen}");
+        for part in [
+            "Stop with savepoint",
+            "then stops",
+            "application mode shuts down",
+            "written to file:///sp",
+            "disk of one machine",
+            "may restart or fail",
+            "already being taken",
+            "restored from file:///sp/0",
+            "Type 3f9a1c",
+        ] {
+            assert!(screen.contains(part), "{part}\n{screen}");
+        }
+        assert!(!screen.contains("keeps running"));
+    }
+
+    #[test]
     fn the_question_tells_of_a_savepoint_that_is_already_being_taken() {
-        let ask = |running_savepoints| {
-            let facts = Facts {
+        let ask = |running: Result<usize, String>| {
+            let snapshots = running.map(|running_savepoints| Snapshots {
                 running_savepoints,
+                restored_from: Some("s3://sp/0".into()),
+            });
+            let facts = Facts {
+                snapshots,
                 ..facts()
             };
             draw(80, 20, false, facts).1
         };
-        assert!(!ask(Ok(0)).contains("being taken"));
+        let screen = ask(Ok(0));
+        assert!(!screen.contains("being taken") && !screen.contains("restored from"));
         assert!(ask(Ok(1)).contains("already being taken"));
         assert!(ask(Err("503".into())).contains("being taken now is unknown"));
     }
