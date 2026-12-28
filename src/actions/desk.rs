@@ -31,9 +31,7 @@ impl Report {
     }
 
     pub fn summary(&self) -> String {
-        let what = match self.action {
-            Action::Checkpoint => "checkpoint",
-        };
+        let what = self.action.noun();
         let state = match &self.progress {
             Progress::Sending => "sending".into(),
             Progress::Running => "running".into(),
@@ -73,7 +71,7 @@ enum DeskEvent {
 enum Lock {
     Free,
     Busy,
-    Resend(String),
+    Resend(String, Action),
 }
 
 pub struct Desk {
@@ -115,7 +113,7 @@ impl Desk {
         match of_job.find(|r| !r.progress.is_final()) {
             None => Lock::Free,
             Some(report) if matches!(report.progress, Progress::Unknown(_)) => {
-                Lock::Resend(report.trigger_id.clone())
+                Lock::Resend(report.trigger_id.clone(), report.action)
             }
             Some(_) => Lock::Busy,
         }
@@ -123,13 +121,13 @@ impl Desk {
 
     pub fn open(&mut self, target: Target) {
         let request = match self.lock(&target) {
-            Lock::Free => new_trigger_id().map(|id| (id, false)),
-            Lock::Resend(id) => Ok((id, true)),
+            Lock::Free => new_trigger_id().map(|id| (id, None)),
+            Lock::Resend(id, action) => Ok((id, Some(action))),
             Lock::Busy => Err("An action on this job is still running.".into()),
         };
         self.dialog_number += 1;
         self.dialog = Some(match request {
-            Ok((trigger_id, is_resend)) => Dialog::new(target, trigger_id, is_resend),
+            Ok((trigger_id, resend)) => Dialog::new(target, trigger_id, resend),
             Err(reason) => Dialog::refused(target, reason),
         });
     }
@@ -186,7 +184,7 @@ impl Desk {
         // The first request may have been answered while the dialog was open.
         let is_still_right = match self.lock(confirmed.target()) {
             Lock::Free => !confirmed.is_resend(),
-            Lock::Resend(id) => confirmed.is_resend() && id == trigger_id,
+            Lock::Resend(id, _) => confirmed.is_resend() && id == trigger_id,
             Lock::Busy => false,
         };
         if !is_still_right {
@@ -277,7 +275,7 @@ mod tests {
                 "config" if request.contains("checkpoints") => {
                     r#"{"interval":2000,"tolerable_failed_checkpoints":0}"#
                 }
-                "config" => "[]",
+                "config" => r#"[{"key":"state.savepoints.dir","value":"s3://sp"}]"#,
                 last if last.starts_with("3f9a1c") => JOB,
                 _ => return Some((404, "{}".into())),
             };
@@ -349,6 +347,25 @@ mod tests {
         let sent: Vec<_> = requests.iter().filter(|r| r.starts_with("POST")).collect();
         assert_eq!(sent.len(), 2);
         assert!(sent.iter().all(|request| request.contains(&first)));
+    }
+
+    #[test]
+    fn a_lost_savepoint_is_not_sent_again_as_a_checkpoint() {
+        let (mut desk, requests) = desk(|| None);
+        desk.open(facts().target);
+        desk.handle_key(KeyCode::Down.into(), Instant::now());
+        confirm(&mut desk);
+        wait(&mut desk, is_unknown);
+        assert_eq!(desk.reports[0].action, Action::Savepoint);
+
+        desk.open(facts().target);
+        desk.handle_key(KeyCode::Up.into(), Instant::now());
+        confirm(&mut desk);
+        wait(&mut desk, is_unknown);
+        assert_eq!(posts(&requests), 2);
+        let requests = requests.lock().unwrap();
+        let mut sent = requests.iter().filter(|r| r.starts_with("POST"));
+        assert!(sent.all(|r| r.contains("/savepoints ")));
     }
 
     #[test]
@@ -472,6 +489,20 @@ mod tests {
             assert!(desk.farewell().contains(&line), "{}", desk.farewell());
         }
         assert_eq!(desk.farewell().matches("It may still run").count(), 1);
+    }
+
+    #[test]
+    fn the_place_of_a_savepoint_is_left_on_the_terminal() {
+        let (mut desk, _) = desk(|| None);
+        desk.reports.push(Report {
+            action: Action::Savepoint,
+            ..report("1", Progress::Succeeded("s3://sp/savepoint-1".into()))
+        });
+        let text = desk.farewell();
+        assert!(
+            text.contains("savepoint succeeded: s3://sp/savepoint-1\n"),
+            "{text}"
+        );
     }
 
     #[test]

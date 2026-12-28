@@ -15,7 +15,7 @@ const DEAF_FOR: Duration = Duration::from_millis(500);
 #[derive(Debug)]
 pub struct Confirmed {
     action: Action,
-    target: Target,
+    facts: Facts,
     trigger_id: String,
     is_resend: bool,
 }
@@ -26,7 +26,12 @@ impl Confirmed {
     }
 
     pub fn target(&self) -> &Target {
-        &self.target
+        &self.facts.target
+    }
+
+    /// The directory the question named.
+    pub fn savepoint_dir(&self) -> Option<&str> {
+        self.facts.savepoint_dir.as_ref().ok()?.as_deref()
     }
 
     pub fn trigger_id(&self) -> &str {
@@ -39,10 +44,10 @@ impl Confirmed {
     }
 
     #[cfg(test)]
-    pub fn for_test(trigger_id: &str, is_resend: bool) -> Self {
+    pub fn for_test(action: Action, trigger_id: &str, is_resend: bool) -> Self {
         Self {
-            action: Action::Checkpoint,
-            target: super::tests::facts().target,
+            action,
+            facts: super::tests::facts(),
             trigger_id: trigger_id.to_owned(),
             is_resend,
         }
@@ -82,12 +87,14 @@ pub enum Reaction {
 }
 
 impl Dialog {
-    pub fn new(target: Target, trigger_id: String, is_resend: bool) -> Self {
+    /// `resend` is the action that was sent under this id before. Only that one can be sent
+    /// again.
+    pub fn new(target: Target, trigger_id: String, resend: Option<Action>) -> Self {
         Self {
-            action: Action::Checkpoint,
+            action: resend.unwrap_or(Action::ALL[0]),
             target,
             trigger_id,
-            is_resend,
+            is_resend: resend.is_some(),
             stage: Stage::Menu,
         }
     }
@@ -95,7 +102,7 @@ impl Dialog {
     pub fn refused(target: Target, reason: String) -> Self {
         Self {
             stage: Stage::Refused(reason),
-            ..Self::new(target, String::new(), false)
+            ..Self::new(target, String::new(), None)
         }
     }
 
@@ -113,6 +120,23 @@ impl Dialog {
 
     pub fn is_resend(&self) -> bool {
         self.is_resend
+    }
+
+    /// What the menu offers.
+    pub fn choices(&self) -> Vec<Action> {
+        if self.is_resend {
+            vec![self.action]
+        } else {
+            Action::ALL.to_vec()
+        }
+    }
+
+    fn choose(&mut self, step: isize) {
+        let choices = self.choices();
+        let at = choices.iter().position(|a| *a == self.action).unwrap_or(0);
+        if let Some(action) = at.checked_add_signed(step).and_then(|to| choices.get(to)) {
+            self.action = *action;
+        }
     }
 
     pub fn stage(&self) -> &Stage {
@@ -147,7 +171,7 @@ impl Dialog {
     /// What to type to confirm.
     pub fn password(&self) -> &str {
         match self.action {
-            Action::Checkpoint => "yes",
+            Action::Checkpoint | Action::Savepoint => "yes",
         }
     }
 
@@ -160,6 +184,14 @@ impl Dialog {
             Stage::Menu if key.code == KeyCode::Enter => {
                 self.stage = Stage::Loading;
                 Reaction::ReadFacts
+            }
+            Stage::Menu => {
+                match key.code {
+                    KeyCode::Down | KeyCode::Char('j') => self.choose(1),
+                    KeyCode::Up | KeyCode::Char('k') => self.choose(-1),
+                    _ => {}
+                }
+                Reaction::None
             }
             Stage::Asking {
                 facts,
@@ -220,7 +252,7 @@ impl Dialog {
             Stage::Checking(shown) if *shown == facts => {
                 return Some(Confirmed {
                     action: self.action,
-                    target: facts.target,
+                    facts,
                     trigger_id: self.trigger_id.clone(),
                     is_resend: self.is_resend,
                 });
@@ -245,7 +277,7 @@ mod tests {
     use super::*;
 
     fn asking(now: Instant) -> Dialog {
-        let mut dialog = Dialog::new(facts().target, TRIGGER.into(), false);
+        let mut dialog = Dialog::new(facts().target, TRIGGER.into(), None);
         assert_eq!(
             dialog.handle_key(KeyCode::Enter.into(), now),
             Reaction::ReadFacts
@@ -297,7 +329,7 @@ mod tests {
     fn takes_no_answer_to_a_question_that_was_not_on_the_screen() {
         let now = Instant::now();
         let later = now + DEAF_FOR;
-        let mut dialog = Dialog::new(facts().target, TRIGGER.into(), false);
+        let mut dialog = Dialog::new(facts().target, TRIGGER.into(), None);
         dialog.handle_key(KeyCode::Enter.into(), now);
         dialog.apply(Ok(facts()));
         assert_eq!(answer(&mut dialog, "yes", later), Reaction::None);
@@ -382,6 +414,54 @@ mod tests {
         }
         dialog.discard_burst();
         assert_eq!(answer(&mut dialog, "", later), Reaction::None);
+    }
+
+    #[test]
+    fn the_menu_moves_between_actions_and_the_question_is_for_the_chosen_one() {
+        let now = Instant::now();
+        let later = now + DEAF_FOR;
+        let mut dialog = Dialog::new(facts().target, TRIGGER.into(), None);
+        assert_eq!(dialog.action(), Action::Checkpoint);
+        dialog.handle_key(KeyCode::Up.into(), now);
+        assert_eq!(dialog.action(), Action::Checkpoint);
+        for _ in 0..2 {
+            dialog.handle_key(KeyCode::Char('j').into(), now);
+            assert_eq!(dialog.action(), Action::Savepoint);
+        }
+        dialog.handle_key(KeyCode::Enter.into(), now);
+        dialog.apply(Ok(facts()));
+        dialog.drawn(true, now);
+        // Text by now, and the choice is made.
+        dialog.handle_key(KeyCode::Up.into(), later);
+        dialog.handle_key(KeyCode::Char('k').into(), later);
+        dialog.handle_key(KeyCode::Backspace.into(), later);
+        assert_eq!(answer(&mut dialog, "yes", later), Reaction::ReadFacts);
+        let confirmed = dialog.apply(Ok(facts())).unwrap();
+        assert_eq!(confirmed.action(), Action::Savepoint);
+        assert_eq!(confirmed.savepoint_dir(), Some("s3://sp"));
+    }
+
+    #[test]
+    fn only_the_same_action_can_be_sent_again() {
+        let mut dialog = Dialog::new(facts().target, TRIGGER.into(), Some(Action::Savepoint));
+        for key in [KeyCode::Up, KeyCode::Down] {
+            dialog.handle_key(key.into(), Instant::now());
+            assert_eq!(dialog.action(), Action::Savepoint);
+        }
+        assert_eq!(dialog.choices(), [Action::Savepoint]);
+    }
+
+    #[test]
+    fn asks_again_when_savepoints_go_elsewhere_after_the_answer() {
+        let now = Instant::now();
+        let mut dialog = asking(now);
+        answer(&mut dialog, "yes", now + DEAF_FOR);
+        let moved = Facts {
+            savepoint_dir: Ok(Some("s3://other".into())),
+            ..facts()
+        };
+        assert!(dialog.apply(Ok(moved)).is_none());
+        assert!(matches!(dialog.stage, Stage::Asking { .. }));
     }
 
     #[test]

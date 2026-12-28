@@ -4,6 +4,13 @@ What changed for users in each release. Versions follow
 [Semantic Versioning](https://semver.org/); before 1.0, a minor release may change keys or
 options.
 
+## Unreleased
+
+### Added
+
+- With `--allow-actions`, `x` in a job also takes a savepoint, in the directory the cluster is
+  configured with.
+
 ## 0.9.1 - 2026-12-28
 
 ### Added

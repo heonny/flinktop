@@ -13,7 +13,16 @@ use super::{MUTED, state_style};
 
 const WIDTH: u16 = 76;
 
-pub fn report_line(report: &Report) -> Line<'static> {
+/// The report and the rows it takes: the end of a savepoint's path tells it from others. A
+/// long cause is cut, since the summary at the end has all of it.
+pub fn report(report: &Report, width: u16) -> (Paragraph<'static>, u16) {
+    const MOST_ROWS: u16 = 4;
+    let paragraph = Paragraph::new(report_line(report)).wrap(Wrap { trim: false });
+    let rows = wrapped_rows(&paragraph, width).unwrap_or(MOST_ROWS);
+    (paragraph, rows.min(MOST_ROWS))
+}
+
+fn report_line(report: &Report) -> Line<'static> {
     let color = match &report.progress {
         Progress::Succeeded(_) => Color::Green,
         Progress::Failed { .. } | Progress::Rejected { .. } => Color::Red,
@@ -41,10 +50,8 @@ pub fn render(frame: &mut Frame, area: Rect, dialog: &Dialog, url: &str) -> bool
         .areas(area);
     let block = Block::bordered()
         .title(match dialog.stage() {
-            Stage::Menu => " Actions ",
-            _ => match dialog.action() {
-                Action::Checkpoint => " Trigger a checkpoint ",
-            },
+            Stage::Menu => " Actions ".to_owned(),
+            _ => format!(" {} ", dialog.action().title()),
         })
         .title_bottom(" esc close, nothing is sent ")
         .border_style(Style::new().fg(Color::Yellow));
@@ -71,17 +78,22 @@ fn lines(dialog: &Dialog, url: &str) -> Vec<Line<'static>> {
         Stage::Menu => {
             lines.push(dialog.target().name.clone().bold().into());
             lines.push(Line::default());
-            let label = if dialog.is_resend() {
-                format!(
-                    "{} again, as the first may be lost",
-                    dialog.action().title()
-                )
-            } else {
-                dialog.action().title().to_owned()
-            };
-            lines.push(format!(" {label} ").reversed().into());
+            for action in dialog.choices() {
+                let again = if dialog.is_resend() {
+                    " again, as the first may be lost"
+                } else {
+                    ""
+                };
+                let label = format!(" {}{again} ", action.title());
+                lines.push(if action == dialog.action() {
+                    label.reversed().into()
+                } else {
+                    label.into()
+                });
+            }
             lines.push(Line::default());
-            lines.push("enter choose. It asks before it sends.".fg(MUTED).into());
+            let keys = "j/k move  enter choose. It asks before it sends.";
+            lines.push(keys.fg(MUTED).into());
         }
         Stage::Loading => {
             lines.push(dialog.target().name.clone().bold().into());
@@ -145,6 +157,33 @@ fn question(dialog: &Dialog, facts: &Facts) -> Vec<Line<'static>> {
                 _ => "How many failed checkpoints this job tolerates is unknown.".into(),
             });
         }
+        Action::Savepoint => {
+            lines.push("The job keeps running and takes one savepoint now.".into());
+            let dir = facts.savepoint_dir.as_ref().ok().and_then(Option::as_deref);
+            let dir = dir.unwrap_or("unknown");
+            lines.push(format!("It is written to {dir}, in the canonical format.").into());
+            lines.push("Flink never deletes it by itself.".into());
+            if may_be_a_local_disk(dir) {
+                let text = "That may be a disk of one machine only. Unless all machines of the \
+                            cluster share it, the savepoint cannot be restored.";
+                lines.push(text.yellow().into());
+            }
+            // Flink 2.0 and 2.1 restarted a job over it. Without checkpoints a job does not restart
+            // unless it is configured to.
+            lines.push("If it fails, the job may restart or fail.".yellow().into());
+            if facts.tolerable_failures.is_none() {
+                let text = "This job takes no checkpoints, so its state may then be lost.";
+                lines.push(text.yellow().into());
+            }
+        }
+    }
+    match &facts.running_savepoints {
+        Ok(0) => {}
+        Ok(_) => {
+            let text = "A savepoint of this job is already being taken, maybe by someone else.";
+            lines.push(text.yellow().into());
+        }
+        Err(_) => lines.push("Whether a savepoint is being taken now is unknown.".into()),
     }
     if dialog.is_resend() {
         lines.push(
@@ -163,6 +202,13 @@ fn question(dialog: &Dialog, facts: &Facts) -> Vec<Line<'static>> {
     lines
 }
 
+/// A path without a scheme is on the default file system, which is the local one unless
+/// `fs.default-scheme` says otherwise.
+fn may_be_a_local_disk(dir: &str) -> bool {
+    dir.split_once("://")
+        .is_none_or(|(scheme, _)| scheme.trim().eq_ignore_ascii_case("file"))
+}
+
 #[cfg(test)]
 mod tests {
     use ratatui::Terminal;
@@ -172,7 +218,12 @@ mod tests {
     use super::*;
 
     fn draw(width: u16, height: u16, is_resend: bool, facts: Facts) -> (bool, String) {
-        let mut dialog = Dialog::new(facts.target.clone(), "abc123".into(), is_resend);
+        let resend = is_resend.then_some(Action::Checkpoint);
+        let dialog = Dialog::new(facts.target.clone(), "abc123".into(), resend);
+        draw_question(width, height, dialog, facts)
+    }
+
+    fn draw_question(width: u16, height: u16, mut dialog: Dialog, facts: Facts) -> (bool, String) {
         dialog.handle_key(KeyCode::Enter.into(), std::time::Instant::now());
         dialog.apply(Ok(facts));
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
@@ -221,6 +272,85 @@ mod tests {
             screen.contains("tolerates 3 failed checkpoints"),
             "{screen}"
         );
+    }
+
+    #[test]
+    fn the_savepoint_question_says_where_it_goes_and_what_can_go_wrong() {
+        let ask = |facts: Facts| {
+            let mut dialog = Dialog::new(facts.target.clone(), "abc123".into(), None);
+            dialog.handle_key(KeyCode::Down.into(), std::time::Instant::now());
+            let (fits, screen) = draw_question(80, 21, dialog, facts);
+            assert!(fits, "{screen}");
+            screen
+        };
+        let screen = ask(facts());
+        for part in [
+            "Take a savepoint",
+            "written to s3://sp",
+            "the job may restart or fail",
+            "Type yes",
+        ] {
+            assert!(screen.contains(part), "{part}\n{screen}");
+        }
+        assert!(!screen.contains("disk of one machine") && !screen.contains("may then be lost"));
+
+        for dir in ["file:///sp", "file:/sp", "FILE:///sp", "/sp"] {
+            let screen = ask(Facts {
+                savepoint_dir: Ok(Some(dir.into())),
+                tolerable_failures: None,
+                ..facts()
+            });
+            assert!(screen.contains("disk of one machine"), "{dir}\n{screen}");
+            assert!(screen.contains("state may then be lost"), "{screen}");
+        }
+    }
+
+    #[test]
+    fn the_question_tells_of_a_savepoint_that_is_already_being_taken() {
+        let ask = |running_savepoints| {
+            let facts = Facts {
+                running_savepoints,
+                ..facts()
+            };
+            draw(80, 20, false, facts).1
+        };
+        assert!(!ask(Ok(0)).contains("being taken"));
+        assert!(ask(Ok(1)).contains("already being taken"));
+        assert!(ask(Err("503".into())).contains("being taken now is unknown"));
+    }
+
+    #[test]
+    fn a_long_place_of_a_savepoint_is_shown_to_its_end() {
+        let place = format!("s3://{}/savepoint-3f9a1c-0123456789ab", "a".repeat(70));
+        let (paragraph, rows) = report(&Report::for_test(Progress::Succeeded(place)), 80);
+        let mut terminal = Terminal::new(TestBackend::new(80, rows)).unwrap();
+        terminal
+            .draw(|frame| frame.render_widget(paragraph, frame.area()))
+            .unwrap();
+        let shown = terminal.backend().to_string().replace(['"', '\n'], "");
+        assert!(shown.contains("0123456789ab"), "{shown}");
+
+        let endless = Progress::Unknown("why ".repeat(500));
+        assert_eq!(report(&Report::for_test(endless), 80).1, 4);
+    }
+
+    #[test]
+    fn the_menu_shows_every_action_and_only_one_to_send_again() {
+        let menu = |resend| {
+            let dialog = Dialog::new(facts().target, "abc123".into(), resend);
+            let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+            terminal
+                .draw(|frame| {
+                    render(frame, frame.area(), &dialog, "http://flink:8081");
+                })
+                .unwrap();
+            terminal.backend().to_string()
+        };
+        let all = menu(None);
+        assert!(all.contains("Trigger a checkpoint") && all.contains("Take a savepoint"));
+        let again = menu(Some(Action::Savepoint));
+        assert!(again.contains("Take a savepoint again"));
+        assert!(!again.contains("Trigger a checkpoint"));
     }
 
     #[test]

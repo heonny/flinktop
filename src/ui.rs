@@ -51,16 +51,18 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     frame.render_widget(header_line(app), header);
     let target = app.target();
     let report = match (&target, &app.desk) {
-        (Some(target), Some(desk)) => desk.latest_for(target),
+        (Some(target), Some(desk)) => desk
+            .latest_for(target)
+            .map(|report| actions::report(report, body.width)),
         _ => None,
     };
     let [body, report_area] = Layout::vertical([
         Constraint::Fill(1),
-        Constraint::Length(report.is_some().into()),
+        Constraint::Length(report.as_ref().map_or(0, |(_, rows)| *rows)),
     ])
     .areas(body);
-    if let Some(report) = report {
-        frame.render_widget(actions::report_line(report), report_area);
+    if let Some((report, _)) = report {
+        frame.render_widget(report, report_area);
     }
     if let View::Node(view) = &mut app.view {
         let config = app.snapshot.as_ref().and_then(loaded_config);

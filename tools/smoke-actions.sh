@@ -20,6 +20,7 @@ clean_up() {
     tmux kill-session -t "$session" 2>/dev/null || true
     [ -z "${recorder:-}" ] || kill "$recorder" 2>/dev/null || true
     docker rm -f "$name-jobmanager" "$name-taskmanager" >/dev/null 2>&1 || true
+    docker volume rm "$name-savepoints" >/dev/null 2>&1 || true
     rm -f "${work:?}/requests" "${work:?}/lose" "${work:?}/port"
     rmdir "$work" 2>/dev/null || true
 }
@@ -87,12 +88,17 @@ send_blindly() {
     sleep 2
 }
 
-docker run -d --name "$name-jobmanager" "$image" sh -c \
-    'export FLINK_PROPERTIES="jobmanager.rpc.address: $(hostname -i)"; exec /docker-entrypoint.sh jobmanager' >/dev/null
+# Both have to reach the savepoints, and Flink's image runs as a user of its own.
+docker volume create "$name-savepoints" >/dev/null
+docker run --rm --user 0 -v "$name-savepoints:/savepoints" --entrypoint chmod "$image" \
+    777 /savepoints
+docker run -d --name "$name-jobmanager" -v "$name-savepoints:/savepoints" "$image" sh -c \
+    'export FLINK_PROPERTIES="jobmanager.rpc.address: $(hostname -i)
+execution.checkpointing.savepoint-dir: file:///savepoints"; exec /docker-entrypoint.sh jobmanager' >/dev/null
 address=$(docker inspect -f '{{.NetworkSettings.IPAddress}}' "$name-jobmanager" 2>/dev/null || true)
 [ -n "$address" ] || address=$(docker inspect \
     -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$name-jobmanager")
-docker run -d --name "$name-taskmanager" \
+docker run -d --name "$name-taskmanager" -v "$name-savepoints:/savepoints" \
     -e FLINK_PROPERTIES="jobmanager.rpc.address: $address" "$image" taskmanager >/dev/null
 tries=0
 until docker logs "$name-jobmanager" 2>&1 | grep -q 'Registering TaskManager'; do
@@ -207,3 +213,24 @@ expect "one more lost answer" 'checkpoint unknown whether it ran'
 press x C-c
 expect "Ctrl-C quits at once, also from the dialog" 'HAS QUIT'
 expect "and leaves the same trace" 'It may still run'
+
+rm -f "${lose:?}"
+start_flinktop --allow-actions
+press x
+expect "the menu has a savepoint too" 'Take a savepoint'
+press j Enter
+expect "the question says where it goes" 'written to file:///savepoints'
+expect "and that the disk may not be shared" 'disk of one machine'
+sleep 0.7
+press y e s Enter
+case $image in
+    # They cannot write the state of this job in the canonical format.
+    *:2.0* | *:2.1*) expect "a failed savepoint is a failure" 'savepoint failed, job is [A-Z]+' ;;
+    *)
+        expect "savepoint" 'savepoint succeeded: file:/savepoints/savepoint-'
+        docker exec "$name-jobmanager" sh -c 'ls /savepoints/savepoint-*/_metadata' >/dev/null ||
+            fail "the savepoint is not where flinktop says"
+        echo "ok   the savepoint is there"
+        ;;
+esac
+expect_changes "one request for one savepoint" 5
