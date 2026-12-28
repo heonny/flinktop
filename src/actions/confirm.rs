@@ -76,7 +76,15 @@ pub struct Dialog {
     action: Action,
     target: Target,
     trigger_id: String,
-    is_resend: bool,
+    /// What the menu offers.
+    choices: Vec<Action>,
+    resend: Option<Action>,
+    /// Whether flinktop asked for a savepoint of this job that is not over.
+    is_saving: bool,
+    /// Whether a cancel of unknown outcome was sent before.
+    was_cancel_sent: bool,
+    /// The question whether to lose a savepoint, after the one whether to cancel.
+    is_second: bool,
     stage: Stage,
 }
 
@@ -89,15 +97,43 @@ pub enum Reaction {
 
 impl Dialog {
     /// `resend` is the action that was sent under this id before. Only that one can be sent
-    /// again.
+    /// again, or the job canceled.
     pub fn new(target: Target, trigger_id: String, resend: Option<Action>) -> Self {
+        let choices = match resend {
+            Some(action) => vec![action, Action::Cancel],
+            None => Action::ALL.to_vec(),
+        };
         Self {
-            action: resend.unwrap_or(Action::ALL[0]),
+            action: choices[0],
             target,
             trigger_id,
-            is_resend: resend.is_some(),
+            choices,
+            resend,
+            is_saving: false,
+            was_cancel_sent: false,
+            is_second: false,
             stage: Stage::Menu,
         }
+    }
+
+    /// While another action is not over.
+    pub fn only_cancel(target: Target, trigger_id: String) -> Self {
+        Self {
+            action: Action::Cancel,
+            choices: vec![Action::Cancel],
+            ..Self::new(target, trigger_id, None)
+        }
+    }
+
+    pub fn with_cancel_sent(self, was_cancel_sent: bool) -> Self {
+        Self {
+            was_cancel_sent,
+            ..self
+        }
+    }
+
+    pub fn with_savepoint_running(self, is_saving: bool) -> Self {
+        Self { is_saving, ..self }
     }
 
     pub fn refused(target: Target, reason: String) -> Self {
@@ -115,25 +151,38 @@ impl Dialog {
         &self.target
     }
 
-    pub fn trigger_id(&self) -> &str {
-        &self.trigger_id
-    }
-
-    pub fn is_resend(&self) -> bool {
-        self.is_resend
-    }
-
-    /// What the menu offers.
-    pub fn choices(&self) -> Vec<Action> {
-        if self.is_resend {
-            vec![self.action]
-        } else {
-            Action::ALL.to_vec()
+    /// Flink takes no id for a cancel. The one here only tells its report from that of the
+    /// action it may end.
+    pub fn trigger_id(&self) -> String {
+        match self.action {
+            Action::Cancel => format!("cancel-{}", self.trigger_id),
+            _ => self.trigger_id.clone(),
         }
     }
 
+    pub fn is_resend(&self) -> bool {
+        self.is_sent_before(self.action)
+    }
+
+    pub fn is_sent_before(&self, action: Action) -> bool {
+        self.resend == Some(action) || action == Action::Cancel && self.was_cancel_sent
+    }
+
+    pub fn is_second(&self) -> bool {
+        self.is_second
+    }
+
+    #[cfg(test)]
+    pub fn is_saving(&self) -> bool {
+        self.is_saving
+    }
+
+    pub fn choices(&self) -> &[Action] {
+        &self.choices
+    }
+
     fn choose(&mut self, step: isize) {
-        let choices = self.choices();
+        let choices = &self.choices;
         let at = choices.iter().position(|a| *a == self.action).unwrap_or(0);
         if let Some(action) = at.checked_add_signed(step).and_then(|to| choices.get(to)) {
             self.action = *action;
@@ -173,9 +222,12 @@ impl Dialog {
     pub fn password(&self) -> &str {
         const LENGTH: usize = 6;
         let Target { jid, name, .. } = &self.target;
+        if self.is_second {
+            return "lose it";
+        }
         match self.action {
             Action::Checkpoint | Action::Savepoint => "yes",
-            Action::Stop => match jid.get(..LENGTH) {
+            Action::Stop | Action::Cancel => match jid.get(..LENGTH) {
                 // Such ids are the same on many clusters.
                 Some(start) if start.bytes().any(|b| b != b'0') => start,
                 _ if can_be_typed_as_shown(name) => name,
@@ -235,6 +287,15 @@ impl Dialog {
         }
     }
 
+    /// Not knowing counts as yes.
+    fn loses_savepoint(&self, facts: &Facts) -> bool {
+        let is_taken = match &facts.snapshots {
+            Ok(snapshots) => snapshots.running_savepoints > 0 || snapshots.has_unlisted,
+            Err(_) => true,
+        };
+        self.action == Action::Cancel && (self.is_saving || is_taken)
+    }
+
     /// Takes the facts asked for last. The first ones become the question; when read again
     /// after the answer, they have to be the same.
     pub fn apply(&mut self, facts: Result<Facts, String>) -> Option<Confirmed> {
@@ -258,15 +319,22 @@ impl Dialog {
             return None;
         }
         let note = match &self.stage {
-            Stage::Checking(shown) if *shown == facts => {
-                return Some(Confirmed {
-                    action: self.action,
-                    facts,
-                    trigger_id: self.trigger_id.clone(),
-                    is_resend: self.is_resend,
-                });
+            Stage::Checking(shown) if facts.is_as_shown(shown, self.action) => {
+                if self.is_second || !self.loses_savepoint(&facts) {
+                    return Some(Confirmed {
+                        action: self.action,
+                        facts,
+                        trigger_id: self.trigger_id(),
+                        is_resend: self.is_resend(),
+                    });
+                }
+                self.is_second = true;
+                None
             }
-            Stage::Checking(_) => Some("The job changed. Nothing was sent. Please read again."),
+            Stage::Checking(_) => {
+                self.is_second = false;
+                Some("The job changed. Nothing was sent. Please read again.")
+            }
             Stage::Loading => None,
             _ => return None,
         };
@@ -287,6 +355,7 @@ fn can_be_typed_as_shown(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Snapshots;
     use super::super::tests::{TRIGGER, facts};
     use super::*;
 
@@ -438,11 +507,18 @@ mod tests {
         assert_eq!(dialog.action(), Action::Checkpoint);
         dialog.handle_key(KeyCode::Up.into(), now);
         assert_eq!(dialog.action(), Action::Checkpoint);
-        for action in [Action::Savepoint, Action::Stop, Action::Stop] {
+        for action in [
+            Action::Savepoint,
+            Action::Stop,
+            Action::Cancel,
+            Action::Cancel,
+        ] {
             dialog.handle_key(KeyCode::Char('j').into(), now);
             assert_eq!(dialog.action(), action);
         }
-        dialog.handle_key(KeyCode::Char('k').into(), now);
+        for _ in 0..2 {
+            dialog.handle_key(KeyCode::Char('k').into(), now);
+        }
         dialog.handle_key(KeyCode::Enter.into(), now);
         dialog.apply(Ok(facts()));
         dialog.drawn(true, now);
@@ -495,14 +571,90 @@ mod tests {
         }
     }
 
+    fn canceling(now: Instant, facts: Facts) -> Dialog {
+        let mut dialog = Dialog::only_cancel(facts.target.clone(), TRIGGER.into());
+        dialog.handle_key(KeyCode::Enter.into(), now);
+        assert!(dialog.apply(Ok(facts)).is_none());
+        dialog.drawn(true, now);
+        dialog
+    }
+
+    #[test]
+    fn a_cancel_takes_the_start_of_the_job_id_and_nothing_else() {
+        let now = Instant::now();
+        let later = now + DEAF_FOR;
+        for wrong in ["", "yes", "lose it", "3f9a1"] {
+            let mut dialog = canceling(now, facts());
+            assert_eq!(answer(&mut dialog, wrong, later), Reaction::None, "{wrong}");
+        }
+        let mut dialog = canceling(now, facts());
+        assert_eq!(answer(&mut dialog, "3f9a1c", later), Reaction::ReadFacts);
+        // Checkpoints go on and a failing job changes its state while the user types.
+        let mut later_facts = facts();
+        later_facts.state = "RESTARTING".into();
+        let confirmed = dialog.apply(Ok(later_facts)).unwrap();
+        assert_eq!(confirmed.action(), Action::Cancel);
+    }
+
+    #[test]
+    fn losing_a_savepoint_takes_a_second_answer() {
+        let now = Instant::now();
+        let later = now + DEAF_FOR;
+        let with = |snapshots| Facts {
+            snapshots,
+            ..facts()
+        };
+        let quiet = facts().snapshots.unwrap();
+        let running = with(Ok(Snapshots {
+            running_savepoints: 1,
+            ..quiet.clone()
+        }));
+        let unread = with(Err("503".into()));
+        let unlisted = with(Ok(Snapshots {
+            has_unlisted: true,
+            ..quiet.clone()
+        }));
+        for (facts, is_saving) in [
+            (running.clone(), false),
+            (unread, false),
+            (unlisted, false),
+            (facts(), true),
+        ] {
+            let mut dialog = canceling(now, facts.clone()).with_savepoint_running(is_saving);
+            answer(&mut dialog, "3f9a1c", later);
+            assert!(dialog.apply(Ok(facts.clone())).is_none());
+            assert!(dialog.is_second() && matches!(dialog.stage, Stage::Asking { .. }));
+            // It has not been on the screen yet.
+            assert_eq!(answer(&mut dialog, "lose it", later), Reaction::None);
+            dialog.drawn(true, later);
+            let last = later + DEAF_FOR;
+            for wrong in ["", "yes", "3f9a1c"] {
+                assert_eq!(answer(&mut dialog, wrong, last), Reaction::None);
+            }
+            assert_eq!(answer(&mut dialog, "lose it", last), Reaction::ReadFacts);
+            assert!(dialog.apply(Ok(facts)).is_some());
+        }
+
+        // The savepoint got ready before the second answer, so there is a new choice to make.
+        let mut dialog = canceling(now, running.clone());
+        answer(&mut dialog, "3f9a1c", later);
+        dialog.apply(Ok(running));
+        dialog.drawn(true, later);
+        answer(&mut dialog, "lose it", later + DEAF_FOR);
+        assert!(dialog.apply(Ok(facts())).is_none());
+        assert!(!dialog.is_second());
+    }
+
     #[test]
     fn only_the_same_action_can_be_sent_again() {
         let mut dialog = Dialog::new(facts().target, TRIGGER.into(), Some(Action::Savepoint));
-        for key in [KeyCode::Up, KeyCode::Down] {
-            dialog.handle_key(key.into(), Instant::now());
-            assert_eq!(dialog.action(), Action::Savepoint);
-        }
-        assert_eq!(dialog.choices(), [Action::Savepoint]);
+        assert_eq!(dialog.choices(), [Action::Savepoint, Action::Cancel]);
+        dialog.handle_key(KeyCode::Up.into(), Instant::now());
+        assert!(dialog.is_resend() && dialog.trigger_id() == TRIGGER);
+        dialog.handle_key(KeyCode::Down.into(), Instant::now());
+        // A cancel is no resend, and leaves the report of the first request alone.
+        assert_eq!(dialog.action(), Action::Cancel);
+        assert!(!dialog.is_resend() && dialog.trigger_id() != TRIGGER);
     }
 
     #[test]

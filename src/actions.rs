@@ -20,17 +20,19 @@ pub enum Action {
     Checkpoint,
     Savepoint,
     Stop,
+    Cancel,
 }
 
 impl Action {
     /// In the order of the menu, the least harmful first.
-    pub const ALL: [Self; 3] = [Self::Checkpoint, Self::Savepoint, Self::Stop];
+    pub const ALL: [Self; 4] = [Self::Checkpoint, Self::Savepoint, Self::Stop, Self::Cancel];
 
     pub fn title(self) -> &'static str {
         match self {
             Self::Checkpoint => "Trigger a checkpoint",
             Self::Savepoint => "Take a savepoint",
             Self::Stop => "Stop with savepoint",
+            Self::Cancel => "Cancel without savepoint",
         }
     }
 
@@ -39,6 +41,7 @@ impl Action {
             Self::Checkpoint => "checkpoint",
             Self::Savepoint => "savepoint",
             Self::Stop => "stop with savepoint",
+            Self::Cancel => "cancel",
         }
     }
 }
@@ -53,7 +56,7 @@ pub struct Target {
 }
 
 /// What the confirmation tells about the job. Read again right before the request, which is
-/// sent only if nothing here changed.
+/// sent only if it `is_as_shown`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Facts {
     pub target: Target,
@@ -71,34 +74,65 @@ pub struct Facts {
     /// Whether the cluster lets its web page stop jobs. The REST API of Flink 2.0 and 2.3
     /// stops them all the same.
     pub allows_stop: Result<bool, String>,
+    /// Whether canceling leaves the checkpoints in place. `None` when it is unknown.
+    pub keeps_checkpoints: Option<bool>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Snapshots {
-    /// Savepoints being taken now, whoever asked for them. Flink lists only its latest
-    /// checkpoints, so there can be more.
+    /// Savepoints being taken now, whoever asked for them.
     pub running_savepoints: usize,
+    /// Flink lists only its latest checkpoints, but counts all. One that runs unlisted may be
+    /// a savepoint.
+    pub has_unlisted: bool,
     /// The savepoint or retained checkpoint the job started from last.
     pub restored_from: Option<String>,
+    pub latest_checkpoint: Option<Checkpoint>,
+}
+
+/// A completed one, not a savepoint.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Checkpoint {
+    pub id: u64,
+    /// By the JobManager's clock.
+    pub age_ms: Option<i64>,
+    /// `None` when it is only in the JobManager's memory.
+    pub path: Option<String>,
 }
 
 impl Facts {
+    /// Whether a question about `shown` still holds. The latest checkpoint changes every few
+    /// seconds, and the state of a failing job as often, as does what it was restored from.
+    /// None of that alone asks again.
+    pub fn is_as_shown(&self, shown: &Self, action: Action) -> bool {
+        let settle = |facts: &Self| {
+            let mut facts = facts.clone();
+            if action == Action::Cancel {
+                facts.state.clear();
+            } else {
+                facts.keeps_checkpoints = None;
+            }
+            if let Ok(snapshots) = &mut facts.snapshots {
+                if action == Action::Cancel {
+                    snapshots.restored_from = snapshots.restored_from.take().map(|_| String::new());
+                }
+                let latest = snapshots.latest_checkpoint.take();
+                snapshots.latest_checkpoint =
+                    latest
+                        .filter(|_| action == Action::Cancel)
+                        .map(|latest| Checkpoint {
+                            path: latest.path.map(|_| String::new()),
+                            ..Checkpoint::default()
+                        });
+            }
+            facts
+        };
+        settle(self) == settle(shown)
+    }
+
     /// Why the action cannot be offered.
     pub fn refusal(&self, action: Action) -> Option<String> {
-        let taken = match action {
-            Action::Checkpoint => "checkpoint",
-            Action::Savepoint | Action::Stop => "savepoint",
-        };
-        if self.job_type != "STREAMING" {
-            return Some(format!("Only a streaming job takes {taken}s."));
-        }
-        if self.state != "RUNNING" {
-            return Some(format!(
-                "The job is {}. Only a RUNNING job can take a {taken}.",
-                self.state
-            ));
-        }
-        if action == Action::Stop {
+        if matches!(action, Action::Stop | Action::Cancel) {
             match &self.allows_stop {
                 Ok(true) => {}
                 Ok(false) => {
@@ -113,7 +147,28 @@ impl Facts {
                 }
             }
         }
+        let taken = match action {
+            Action::Checkpoint => "checkpoint",
+            Action::Savepoint | Action::Stop => "savepoint",
+            Action::Cancel => {
+                let is_over = matches!(
+                    self.state.as_str(),
+                    "FINISHED" | "FAILED" | "CANCELED" | "CANCELLING" | "SUSPENDED"
+                );
+                return is_over.then(|| format!("The job is already {}.", self.state));
+            }
+        };
+        if self.job_type != "STREAMING" {
+            return Some(format!("Only a streaming job takes {taken}s."));
+        }
+        if self.state != "RUNNING" {
+            return Some(format!(
+                "The job is {}. Only a RUNNING job can take a {taken}.",
+                self.state
+            ));
+        }
         match (action, &self.savepoint_dir) {
+            (Action::Cancel, _) => None,
             (Action::Checkpoint, _) => self
                 .tolerable_failures
                 .is_none()
@@ -172,12 +227,20 @@ struct JobAnswer {
     state: String,
     start_time: i64,
     job_type: String,
+    now: Option<i64>,
 }
 
 #[derive(Deserialize)]
 struct CheckpointConfigAnswer {
     interval: i64,
     tolerable_failed_checkpoints: i64,
+    externalization: Option<ExternalizationAnswer>,
+}
+
+#[derive(Deserialize)]
+struct ExternalizationAnswer {
+    enabled: bool,
+    delete_on_cancellation: bool,
 }
 
 #[derive(Deserialize)]
@@ -193,13 +256,27 @@ struct Features {
 
 #[derive(Deserialize)]
 struct CheckpointsAnswer {
+    counts: CountsAnswer,
     history: Vec<CheckpointAnswer>,
     latest: Option<LatestAnswer>,
 }
 
 #[derive(Deserialize)]
+struct CountsAnswer {
+    in_progress: usize,
+}
+
+#[derive(Deserialize)]
 struct LatestAnswer {
     restored: Option<RestoredAnswer>,
+    completed: Option<CompletedAnswer>,
+}
+
+#[derive(Deserialize)]
+struct CompletedAnswer {
+    id: u64,
+    latest_ack_timestamp: i64,
+    external_path: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -290,16 +367,22 @@ impl Actions {
             return Err(format!("{jid:?} is not a job id"));
         }
         let job: JobAnswer = self.read(&format!("/jobs/{jid}"))?;
-        let tolerable_failures = match self.get(&format!("/jobs/{jid}/checkpoints/config"))? {
-            // Flink's answer for a job without a checkpoint coordinator.
-            (404, _) => None,
-            answer => {
-                let config: CheckpointConfigAnswer = parse(answer)?;
-                let is_on = config.interval > 0 && config.interval != i64::MAX;
-                is_on.then_some(config.tolerable_failed_checkpoints)
-            }
-        };
-        let snapshots = self.snapshots(jid);
+        let (tolerable_failures, keeps_checkpoints) =
+            match self.get(&format!("/jobs/{jid}/checkpoints/config"))? {
+                // Flink's answer for a job without a checkpoint coordinator.
+                (404, _) => (None, None),
+                answer => {
+                    let config: CheckpointConfigAnswer = parse(answer)?;
+                    let is_on = config.interval > 0 && config.interval != i64::MAX;
+                    (
+                        is_on.then_some(config.tolerable_failed_checkpoints),
+                        config
+                            .externalization
+                            .map(|kept| kept.enabled && !kept.delete_on_cancellation),
+                    )
+                }
+            };
+        let snapshots = self.snapshots(jid, job.now);
         let options = self
             .read::<Vec<OptionAnswer>>("/jobmanager/config")
             .map(|options| options.into_iter().map(|o| (o.key, o.value)).collect());
@@ -318,25 +401,36 @@ impl Actions {
             allows_stop: self
                 .read::<WebAnswer>("/config")
                 .map(|web| web.features.web_cancel),
+            keeps_checkpoints,
         })
     }
 
-    fn snapshots(&self, jid: &str) -> Result<Snapshots, String> {
+    fn snapshots(&self, jid: &str, now: Option<i64>) -> Result<Snapshots, String> {
         match self.get(&format!("/jobs/{jid}/checkpoints"))? {
             // A job without a checkpoint coordinator.
-            (404, _) => Ok(Snapshots {
-                running_savepoints: 0,
-                restored_from: None,
-            }),
+            (404, _) => Ok(Snapshots::default()),
             answer => {
-                let CheckpointsAnswer { history, latest } = parse(answer)?;
-                let is_running =
-                    |c: &&CheckpointAnswer| c.is_savepoint && c.status == "IN_PROGRESS";
-                let restored = latest.and_then(|latest| latest.restored?.external_path);
+                let CheckpointsAnswer {
+                    counts,
+                    history,
+                    latest,
+                } = parse(answer)?;
+                let running = || history.iter().filter(|c| c.status == "IN_PROGRESS");
+                let (restored, completed) =
+                    latest.map_or((None, None), |latest| (latest.restored, latest.completed));
+                // Flink puts `<checkpoint-not-externally-addressable>` for what is not in a file.
+                let in_a_file = |path: &String| path.contains('/');
                 Ok(Snapshots {
-                    running_savepoints: history.iter().filter(is_running).count(),
-                    // Flink puts `<checkpoint-not-externally-addressable>` for its own.
-                    restored_from: restored.filter(|path| path.contains('/')),
+                    running_savepoints: running().filter(|c| c.is_savepoint).count(),
+                    has_unlisted: counts.in_progress > running().count(),
+                    restored_from: restored
+                        .and_then(|restored| restored.external_path)
+                        .filter(in_a_file),
+                    latest_checkpoint: completed.map(|completed| Checkpoint {
+                        id: completed.id,
+                        age_ms: now.map(|now| (now - completed.latest_ack_timestamp).max(0)),
+                        path: completed.external_path.filter(in_a_file),
+                    }),
                 })
             }
         }
@@ -356,6 +450,9 @@ impl Actions {
             let progress = match &saved {
                 // Asked for no more: a cluster that shuts down with the job answers once.
                 Some(location) => self.stopped(confirmed.target(), location),
+                None if confirmed.action() == Action::Cancel => {
+                    self.canceled(confirmed.target(), accepted && attempt < 10)
+                }
                 None => self.ask(confirmed, accepted),
             };
             if let Progress::Saved { location, .. } = &progress {
@@ -383,6 +480,27 @@ impl Actions {
         }
     }
 
+    /// A cancel has no id to ask about, only the job. That it still runs is no news just
+    /// after Flink took the request, but later, or without that, the cancel may be lost.
+    fn canceled(&self, target: &Target, is_recent: bool) -> Progress {
+        let job_state = self.job_state(target);
+        match job_state.as_str() {
+            "CANCELED" => Progress::Succeeded("the job is CANCELED".into()),
+            "FINISHED" | "FAILED" => Progress::Failed {
+                cause: "the job ended, but not by being canceled".into(),
+                job_state,
+            },
+            "unknown" => Progress::Unknown(
+                "the job, as it was, is no longer seen. A cluster in application mode shuts \
+                 down with it"
+                    .into(),
+            ),
+            "CANCELLING" => Progress::Running,
+            _ if is_recent => Progress::Running,
+            _ => Progress::Unknown(format!("the job is {job_state}")),
+        }
+    }
+
     /// What became of a job whose savepoint for stopping is there.
     fn stopped(&self, target: &Target, location: &str) -> Progress {
         let job_state = self.job_state(target);
@@ -401,7 +519,12 @@ impl Actions {
 
     fn send(&self, confirmed: &Confirmed) -> Progress {
         let trigger_id = confirmed.trigger_id();
+        let is_cancel = confirmed.action() == Action::Cancel;
         let (path, body) = match confirmed.action() {
+            Action::Cancel => (
+                format!("/jobs/{}?mode=cancel", confirmed.target().jid),
+                serde_json::Value::Null,
+            ),
             Action::Checkpoint => (
                 format!("/jobs/{}/checkpoints", confirmed.target().jid),
                 serde_json::json!({"checkpointType": "CONFIGURED", "triggerId": trigger_id}),
@@ -426,15 +549,18 @@ impl Actions {
                 }),
             ),
         };
-        let answer = self
-            .agent
-            .post(format!("{}{path}", self.base_url))
-            .send_json(body)
-            .and_then(|mut response| {
-                let status = response.status().as_u16();
-                Ok((status, response.body_mut().read_to_string()?))
-            });
+        let url = format!("{}{path}", self.base_url);
+        let sent = if is_cancel {
+            self.agent.patch(url).send_empty()
+        } else {
+            self.agent.post(url).send_json(body)
+        };
+        let answer = sent.and_then(|mut response| {
+            let status = response.status().as_u16();
+            Ok((status, response.body_mut().read_to_string()?))
+        });
         match answer {
+            Ok((202, _)) if is_cancel => Progress::Running,
             Ok((202, body)) => match serde_json::from_str::<Accepted>(&body) {
                 Ok(accepted) if accepted.request_id == trigger_id => Progress::Running,
                 _ => Progress::Unknown("the answer does not name this request".into()),
@@ -486,6 +612,7 @@ impl Actions {
                     Action::Checkpoint => {
                         operation.checkpoint_id.map(|id| format!("checkpoint {id}"))
                     }
+                    Action::Cancel => None,
                     Action::Savepoint | Action::Stop => {
                         operation.location.filter(|location| !location.is_empty())
                     }
@@ -541,6 +668,7 @@ fn status_path(action: Action, jid: &str, trigger_id: &str) -> String {
     match action {
         Action::Checkpoint => format!("/jobs/{jid}/checkpoints/{trigger_id}"),
         Action::Savepoint | Action::Stop => format!("/jobs/{jid}/savepoints/{trigger_id}"),
+        Action::Cancel => format!("/jobs/{jid}"),
     }
 }
 
@@ -676,9 +804,12 @@ pub(crate) mod tests {
             savepoint_dir: Ok(Some("s3://sp".into())),
             snapshots: Ok(Snapshots {
                 running_savepoints: 0,
+                has_unlisted: false,
                 restored_from: None,
+                latest_checkpoint: None,
             }),
             allows_stop: Ok(true),
+            keeps_checkpoints: Some(false),
         }
     }
 
@@ -896,18 +1027,22 @@ pub(crate) mod tests {
     #[test]
     fn facts_are_never_guessed() {
         let read = |job: &'static str| {
-            let (actions, _) = serve(move |request| match request {
+            let (actions, _) = serve(move |request| {
+                match request {
                 r if r.ends_with(JID) => Some((200, job.into())),
                 r if r.ends_with("/checkpoints/config") => Some((
                     200,
-                    r#"{"interval":2000,"tolerable_failed_checkpoints":0}"#.into(),
+                    r#"{"interval":2000,"tolerable_failed_checkpoints":0,
+                        "externalization":{"enabled":false,"delete_on_cancellation":true}}"#
+                        .into(),
                 )),
                 r if r.ends_with("/checkpoints") => Some((
                     200,
-                    r#"{"history":[{"is_savepoint":true,"status":"IN_PROGRESS"},
+                    r#"{"counts":{"in_progress":3},"history":[{"is_savepoint":true,"status":"IN_PROGRESS"},
                         {"is_savepoint":false,"status":"IN_PROGRESS"},
                         {"is_savepoint":true,"status":"COMPLETED"}],
-                        "latest":{"restored":{"external_path":"s3://sp/0"}}}"#
+                        "latest":{"restored":{"external_path":"s3://sp/0"},"completed":{"id":41,
+                            "latest_ack_timestamp":100,"external_path":"s3://cp/chk-41"}}}"#
                         .into(),
                 )),
                 "GET /config" => Some((200, r#"{"features":{"web-cancel":false}}"#.into())),
@@ -918,17 +1053,25 @@ pub(crate) mod tests {
                         .into(),
                 )),
                 _ => None,
+            }
             });
             actions.facts(JID)
         };
 
-        let known =
-            read(r#"{"name":"orders","state":"RUNNING","start-time":7,"job-type":"STREAMING"}"#);
+        let known = read(
+            r#"{"name":"orders","state":"RUNNING","start-time":7,"job-type":"STREAMING","now":32100}"#,
+        );
         let expected = Facts {
             cluster_id: Ok(Some("prod".into())),
             snapshots: Ok(Snapshots {
                 running_savepoints: 1,
+                has_unlisted: true,
                 restored_from: Some("s3://sp/0".into()),
+                latest_checkpoint: Some(Checkpoint {
+                    id: 41,
+                    age_ms: Some(32_000),
+                    path: Some("s3://cp/chk-41".into()),
+                }),
             }),
             allows_stop: Ok(false),
             ..facts()
@@ -961,6 +1104,19 @@ pub(crate) mod tests {
         assert!(on.savepoint_dir.is_err(), "unread is not unset");
         assert!(on.snapshots.is_err(), "unread is not none");
         assert!(on.allows_stop.is_err(), "unread is not allowed");
+        assert_eq!(on.keeps_checkpoints, None, "unread is not kept");
+        for (enabled, delete, keeps) in [
+            (true, false, true),
+            (true, true, false),
+            (false, false, false),
+        ] {
+            let config = format!(
+                r#"{{"interval":1,"tolerable_failed_checkpoints":0,"externalization":
+                    {{"enabled":{enabled},"delete_on_cancellation":{delete}}}}}"#
+            );
+            let facts = read(200, config.leak()).unwrap();
+            assert_eq!(facts.keeps_checkpoints, Some(keeps));
+        }
         assert!(off(read(404, "{}")));
         assert!(off(read(
             200,
@@ -970,6 +1126,16 @@ pub(crate) mod tests {
             200,
             r#"{"interval":0,"tolerable_failed_checkpoints":0}"#
         )));
+        let (actions, _) = serve(|request| {
+            let job = r#"{"name":"orders","state":"RUNNING","start-time":7,"job-type":"BATCH"}"#;
+            Some(if request.ends_with(JID) {
+                (200, job.into())
+            } else {
+                (404, "{}".into())
+            })
+        });
+        let none = actions.facts(JID).unwrap().snapshots;
+        assert_eq!(none, Ok(Snapshots::default()), "a job without checkpoints");
         assert!(read(500, "{}").is_err());
         assert!(read(200, r#"{"interval":2000}"#).is_err());
     }
@@ -1119,6 +1285,159 @@ pub(crate) mod tests {
         }
         let forbidden = refusal(|f| f.allows_stop = Ok(false)).unwrap();
         assert!(forbidden.contains("web.cancel.enable"));
+    }
+
+    #[test]
+    fn offers_a_cancel_for_any_job_that_is_not_over_where_the_cluster_allows_it() {
+        let refusal = |change: fn(&mut Facts)| {
+            let mut facts = facts();
+            change(&mut facts);
+            facts.refusal(Action::Cancel)
+        };
+        for change in [
+            (|_| {}) as fn(&mut Facts),
+            |f| f.state = "RESTARTING".into(),
+            |f| f.state = "CREATED".into(),
+            |f| f.job_type = "BATCH".into(),
+            |f| f.savepoint_dir = Ok(None),
+            |f| f.tolerable_failures = None,
+        ] {
+            assert_eq!(refusal(change), None);
+        }
+        for change in [
+            (|f| f.state = "CANCELED".into()) as fn(&mut Facts),
+            |f| f.state = "CANCELLING".into(),
+            |f| f.state = "FINISHED".into(),
+            |f| f.state = "FAILED".into(),
+            |f| f.state = "SUSPENDED".into(),
+            |f| f.allows_stop = Ok(false),
+            |f| f.allows_stop = Err("503".into()),
+        ] {
+            assert!(refusal(change).is_some());
+        }
+    }
+
+    #[test]
+    fn a_newer_checkpoint_does_not_ask_again_but_its_loss_does() {
+        let checkpoint = |id, path: Option<&str>| {
+            Some(Checkpoint {
+                id,
+                age_ms: Some(0),
+                path: path.map(Into::into),
+            })
+        };
+        let with = |latest_checkpoint| Facts {
+            snapshots: Ok(Snapshots {
+                latest_checkpoint,
+                ..facts().snapshots.unwrap()
+            }),
+            ..facts()
+        };
+        let shown = with(checkpoint(1, Some("/1")));
+        let next = with(checkpoint(2, Some("/2")));
+        for action in Action::ALL {
+            assert!(next.is_as_shown(&shown, action));
+        }
+        for changed in [
+            with(None),
+            with(checkpoint(1, None)),
+            Facts {
+                keeps_checkpoints: None,
+                ..shown.clone()
+            },
+        ] {
+            assert!(!changed.is_as_shown(&shown, Action::Cancel));
+            assert!(changed.is_as_shown(&shown, Action::Savepoint));
+        }
+        let restored = |path: Option<&str>| Facts {
+            snapshots: Ok(Snapshots {
+                restored_from: path.map(Into::into),
+                ..Snapshots::default()
+            }),
+            ..facts()
+        };
+        assert!(restored(Some("/9")).is_as_shown(&restored(Some("/5")), Action::Cancel));
+        assert!(!restored(Some("/9")).is_as_shown(&restored(None), Action::Cancel));
+        assert!(!restored(Some("/9")).is_as_shown(&restored(Some("/5")), Action::Stop));
+        let restarting = Facts {
+            state: "RESTARTING".into(),
+            ..shown.clone()
+        };
+        assert!(restarting.is_as_shown(&shown, Action::Cancel));
+        assert!(!restarting.is_as_shown(&shown, Action::Stop));
+    }
+
+    /// Cancels a job. The states of the job come from `jobs`, whose last one stays.
+    fn cancel(status: Option<u16>, jobs: &'static [&'static str]) -> (Vec<Progress>, Requests) {
+        let count = Mutex::new(0);
+        run_logged(Action::Cancel, false, move |request| {
+            if !request.starts_with("GET") {
+                return status.map(|status| (status, "{}".into()));
+            }
+            let mut count = count.lock().unwrap();
+            let state = jobs[(*count).min(jobs.len() - 1)];
+            *count += 1;
+            let body = format!(
+                r#"{{"name":"orders","state":"{state}","start-time":7,"job-type":"STREAMING"}}"#
+            );
+            Some((200, body))
+        })
+    }
+
+    #[test]
+    fn a_cancel_has_succeeded_only_once_the_job_is_canceled() {
+        // Flink still calls it RUNNING for up to 3 s.
+        let (seen, _) = cancel(Some(202), &["RUNNING", "CANCELED"]);
+        assert_eq!(seen[1], Progress::Running);
+        let (seen, requests) = cancel(Some(202), &["CANCELLING", "CANCELED"]);
+        assert_eq!(seen[..2], [Progress::Running, Progress::Running]);
+        assert!(matches!(seen[2], Progress::Succeeded(_)) && seen.len() == 3);
+        let requests = requests.lock().unwrap();
+        let changes: Vec<_> = requests.iter().filter(|r| !r.starts_with("GET")).collect();
+        assert_eq!(changes, [&format!("PATCH /jobs/{JID}?mode=cancel ")]);
+
+        for state in [&["FINISHED"], &["FAILED"]] {
+            let (seen, _) = cancel(Some(202), state);
+            assert!(matches!(&seen[1], Progress::Failed { .. }));
+        }
+        let (seen, _) = cancel(Some(404), &["RUNNING"]);
+        assert!(matches!(&seen[..], [Progress::Rejected { .. }]));
+    }
+
+    #[test]
+    fn a_job_that_still_runs_after_a_lost_cancel_is_no_sign_of_it() {
+        let (seen, requests) = cancel(None, &["RUNNING"]);
+        assert!(seen.len() > 1);
+        assert!(seen.iter().all(|p| matches!(p, Progress::Unknown(_))));
+        let requests = requests.lock().unwrap();
+        assert_eq!(
+            requests.iter().filter(|r| r.starts_with("PATCH")).count(),
+            1
+        );
+
+        // Flink took it, but the job runs on.
+        let (actions, _) = serve(|request| {
+            let body =
+                r#"{"name":"orders","state":"RUNNING","start-time":7,"job-type":"STREAMING"}"#;
+            let status = if request.starts_with("GET") { 200 } else { 202 };
+            Some((status, body.into()))
+        });
+        let seen = Mutex::new(Vec::new());
+        actions.run(
+            &Confirmed::for_test(Action::Cancel, TRIGGER, false),
+            |progress| {
+                let mut seen = seen.lock().unwrap();
+                seen.push(progress);
+                seen.len() < 12
+            },
+        );
+        let seen = seen.into_inner().unwrap();
+        assert!(seen[..11].iter().all(|p| *p == Progress::Running));
+        assert!(matches!(seen[11], Progress::Unknown(_)));
+
+        let (actions, _) = serve(|_| None);
+        let gone = actions.canceled(&facts().target, true);
+        assert!(matches!(gone, Progress::Unknown(_)));
     }
 
     /// Stops a job. Each answer about the request comes from `asked`, and about the job from

@@ -68,7 +68,7 @@ fn root_cause(trace: &str) -> &str {
 }
 
 enum DeskEvent {
-    Facts(u64, Result<Facts, String>),
+    Facts(u64, Box<Result<Facts, String>>),
     Progress(u64, String, Progress),
 }
 
@@ -76,6 +76,8 @@ enum Lock {
     Free,
     Busy,
     Resend(String, Action),
+    /// An action is still running, which a job must not have to wait for.
+    OnlyCancel,
 }
 
 pub struct Desk {
@@ -106,34 +108,72 @@ impl Desk {
         }
     }
 
-    pub fn latest_for(&self, target: &Target) -> Option<&Report> {
-        self.reports.iter().rev().find(|r| r.target == *target)
+    /// The latest report, and before a cancel also that of the action beside it: it may
+    /// name the only savepoint there is.
+    pub fn shown_for(&self, target: &Target) -> [Option<&Report>; 2] {
+        let mut of_job = self.reports.iter().rev().filter(|r| r.target == *target);
+        let latest = of_job.next();
+        let beside = latest
+            .filter(|latest| latest.action == Action::Cancel)
+            .and_then(|_| of_job.find(|r| r.action != Action::Cancel));
+        [latest, beside]
     }
 
-    /// While an action on the job is not over, no other can start. One of unknown outcome
-    /// can only be sent again, under its own id.
+    fn has_open_cancel(&self, target: &Target) -> bool {
+        self.open_reports(target)
+            .any(|r| r.action == Action::Cancel)
+    }
+
+    fn open_reports(&self, target: &Target) -> impl Iterator<Item = &Report> {
+        let is_open = move |r: &&Report| r.target == *target && !r.progress.is_final();
+        self.reports.iter().filter(is_open)
+    }
+
+    /// While an action on the job is not over, no other can start but a cancel. One of
+    /// unknown outcome can only be sent again, under its own id. A cancel of unknown outcome
+    /// locks nothing, or canceling again would be all that is left for a job that runs on.
     fn lock(&self, target: &Target) -> Lock {
-        let mut of_job = self.reports.iter().filter(|r| r.target == *target);
-        match of_job.find(|r| !r.progress.is_final()) {
+        let is_unknown = |r: &Report| matches!(r.progress, Progress::Unknown(_));
+        let is_cancel = |r: &&Report| r.action == Action::Cancel;
+        if self
+            .open_reports(target)
+            .filter(is_cancel)
+            .any(|r| !is_unknown(r))
+        {
+            return Lock::Busy;
+        }
+        match self.open_reports(target).find(|r| !is_cancel(r)) {
             None => Lock::Free,
-            Some(report) if matches!(report.progress, Progress::Unknown(_)) => {
+            Some(report) if is_unknown(report) => {
                 Lock::Resend(report.trigger_id.clone(), report.action)
             }
-            Some(_) => Lock::Busy,
+            Some(_) => Lock::OnlyCancel,
         }
     }
 
     pub fn open(&mut self, target: Target) {
-        let request = match self.lock(&target) {
-            Lock::Free => new_trigger_id().map(|id| (id, None)),
-            Lock::Resend(id, action) => Ok((id, Some(action))),
-            Lock::Busy => Err("An action on this job is still running.".into()),
-        };
-        self.dialog_number += 1;
-        self.dialog = Some(match request {
-            Ok((trigger_id, resend)) => Dialog::new(target, trigger_id, resend),
-            Err(reason) => Dialog::refused(target, reason),
+        let is_saving = self.open_reports(&target).any(|r| {
+            matches!(r.action, Action::Savepoint | Action::Stop)
+                && !matches!(r.progress, Progress::Saved { .. })
         });
+        let refused = |reason| Dialog::refused(target.clone(), reason);
+        let dialog =
+            match self.lock(&target) {
+                Lock::Free => new_trigger_id()
+                    .map_or_else(refused, |id| Dialog::new(target.clone(), id, None)),
+                Lock::Resend(id, action) => Dialog::new(target.clone(), id, Some(action)),
+                Lock::OnlyCancel => new_trigger_id()
+                    .map_or_else(refused, |id| Dialog::only_cancel(target.clone(), id)),
+                Lock::Busy => refused("The job is already being canceled.".into()),
+            };
+        self.dialog_number += 1;
+        // An open cancel is of unknown outcome here, or `lock` would have been `Busy`.
+        let was_canceled = self.has_open_cancel(dialog.target());
+        self.dialog = Some(
+            dialog
+                .with_savepoint_running(is_saving)
+                .with_cancel_sent(was_canceled),
+        );
     }
 
     pub fn handle_key(&mut self, key: KeyEvent, now: Instant) {
@@ -147,7 +187,7 @@ impl Desk {
                 let (actions, events) = (self.actions.clone(), self.events.0.clone());
                 let (number, jid) = (self.dialog_number, dialog.target().jid.clone());
                 thread::spawn(move || {
-                    let _ = events.send(DeskEvent::Facts(number, actions.facts(&jid)));
+                    let _ = events.send(DeskEvent::Facts(number, Box::new(actions.facts(&jid))));
                 });
             }
         }
@@ -157,7 +197,7 @@ impl Desk {
         while let Ok(event) = self.events.1.try_recv() {
             match event {
                 DeskEvent::Facts(number, facts) if number == self.dialog_number => {
-                    self.apply_facts(facts);
+                    self.apply_facts(*facts);
                 }
                 DeskEvent::Facts(..) => {}
                 DeskEvent::Progress(sending, trigger_id, progress) => {
@@ -190,9 +230,11 @@ impl Desk {
         let trigger_id = confirmed.trigger_id().to_owned();
         // The first request may have been answered while the dialog was open.
         let is_still_right = match self.lock(confirmed.target()) {
+            Lock::Busy => false,
+            _ if confirmed.action() == Action::Cancel => true,
             Lock::Free => !confirmed.is_resend(),
             Lock::Resend(id, _) => confirmed.is_resend() && id == trigger_id,
-            Lock::Busy => false,
+            Lock::OnlyCancel => false,
         };
         if !is_still_right {
             let reason = "What was sent before has changed its state meanwhile. See the line \
@@ -204,7 +246,15 @@ impl Desk {
         self.dialog = None;
         self.sendings += 1;
         let sending = self.sendings;
-        self.reports.retain(|r| r.trigger_id != trigger_id);
+        // Sent again, the new request answers for the first one too.
+        let is_replaced = |r: &Report| {
+            let is_open_cancel = r.action == Action::Cancel && !r.progress.is_final();
+            r.trigger_id == trigger_id
+                || confirmed.action() == Action::Cancel
+                    && is_open_cancel
+                    && r.target == *confirmed.target()
+        };
+        self.reports.retain(|r| !is_replaced(r));
         self.reports.push(Report {
             action: confirmed.action(),
             target: confirmed.target().clone(),
@@ -241,11 +291,14 @@ impl Desk {
     pub fn farewell(&self) -> String {
         let mut text = String::new();
         for report in &self.reports {
+            let id = match report.action {
+                Action::Cancel => String::new(),
+                _ => format!(", trigger id {}", report.trigger_id),
+            };
             text += &format!(
-                "{} ({}), trigger id {}: {}\n",
+                "{} ({}){id}: {}\n",
                 one_line(&report.target.name),
                 report.target.jid,
-                report.trigger_id,
                 one_line(&report.summary())
             );
             match &report.progress {
@@ -275,13 +328,17 @@ mod tests {
 
     fn desk(post: impl Fn() -> Option<(u16, String)> + Send + 'static) -> (Desk, Requests) {
         let (actions, requests) = serve(move |request| {
-            if request.starts_with("POST") {
+            if !request.starts_with("GET") {
                 return post();
             }
             let body = match request.rsplit('/').next().unwrap() {
                 "config" if request.contains("checkpoints") => {
                     r#"{"interval":2000,"tolerable_failed_checkpoints":0}"#
                 }
+                "config" if !request.contains("jobmanager") => {
+                    r#"{"features":{"web-cancel":true}}"#
+                }
+                "checkpoints" => r#"{"history":[],"counts":{"in_progress":0}}"#,
                 "config" => r#"[{"key":"state.savepoints.dir","value":"s3://sp"}]"#,
                 last if last.starts_with("3f9a1c") => JOB,
                 _ => return Some((404, "{}".into())),
@@ -380,13 +437,24 @@ mod tests {
         let (mut desk, _) = desk(|| None);
         desk.reports.push(report("1", Progress::Running));
 
-        desk.open(facts().target);
-        let refused = |desk: &Desk| matches!(stage(desk), Stage::Refused(_));
-        assert!(refused(&desk));
+        let offers = |desk: &mut Desk| {
+            desk.open(facts().target);
+            desk.dialog.as_ref().unwrap().choices().to_vec()
+        };
+        assert_eq!(offers(&mut desk), [Action::Cancel]);
 
         desk.reports[0].progress = Progress::Succeeded(String::new());
+        assert_eq!(offers(&mut desk), Action::ALL);
+
+        desk.reports[0].action = Action::Cancel;
+        desk.reports[0].progress = Progress::Running;
         desk.open(facts().target);
-        assert!(!refused(&desk));
+        assert!(matches!(stage(&desk), Stage::Refused(_)));
+        desk.reports[0].progress = Progress::Unknown(String::new());
+        assert_eq!(offers(&mut desk), Action::ALL);
+        let dialog = desk.dialog.as_ref().unwrap();
+        assert!(dialog.is_sent_before(Action::Cancel));
+        assert!(!dialog.is_resend(), "a checkpoint is no resend of it");
     }
 
     #[test]
@@ -411,7 +479,7 @@ mod tests {
         desk.open(facts().target);
         desk.handle_key(KeyCode::Enter.into(), later);
         let closed = desk.dialog_number - 1;
-        let late = DeskEvent::Facts(closed, Err("for the closed dialog".into()));
+        let late = DeskEvent::Facts(closed, Box::new(Err("for the closed dialog".into())));
         desk.events.0.send(late).unwrap();
         wait(&mut desk, |d| !matches!(stage(d), Stage::Loading));
 
@@ -447,11 +515,132 @@ mod tests {
         assert_eq!(desk.reports[0].progress, end);
     }
 
+    fn confirm_cancel(desk: &mut Desk) {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(1);
+        for _ in 0..3 {
+            desk.handle_key(KeyCode::Down.into(), now);
+        }
+        assert_eq!(desk.dialog.as_ref().unwrap().action(), Action::Cancel);
+        desk.handle_key(KeyCode::Enter.into(), now);
+        wait(desk, |d| matches!(stage(d), Stage::Asking { .. }));
+        desk.dialog.as_mut().unwrap().drawn(true, now);
+        for ch in "3f9a1c".chars() {
+            desk.handle_key(KeyCode::Char(ch).into(), later);
+        }
+        desk.handle_key(KeyCode::Enter.into(), later);
+    }
+
+    #[test]
+    fn a_refused_repeat_of_a_lost_cancel_proves_nothing() {
+        let (mut desk, requests) = desk(|| Some((404, "{}".into())));
+        let lost = Report {
+            action: Action::Cancel,
+            ..report("cancel-1", Progress::Unknown(String::new()))
+        };
+        desk.reports.push(lost);
+        desk.open(facts().target);
+        confirm_cancel(&mut desk);
+        wait(&mut desk, |d| {
+            d.dialog.is_none() && d.reports[0].progress != Progress::Sending
+        });
+        assert_eq!(desk.reports.len(), 1, "one report for both");
+        assert!(is_unknown(&desk));
+        let requests = requests.lock().unwrap();
+        assert_eq!(
+            requests.iter().filter(|r| r.starts_with("PATCH")).count(),
+            1
+        );
+    }
+
+    #[test]
+    fn does_not_cancel_while_another_cancel_started_meanwhile() {
+        let (mut desk, requests) = desk(|| None);
+        desk.open(facts().target);
+        confirm_cancel(&mut desk);
+        desk.reports.push(Report {
+            action: Action::Cancel,
+            ..report("cancel-1", Progress::Running)
+        });
+        wait(&mut desk, |d| {
+            matches!(stage_of(d), Some(Stage::Refused(_)))
+        });
+        assert!(
+            requests
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|r| r.starts_with("GET"))
+        );
+    }
+
+    #[test]
+    fn an_unfinished_savepoint_or_stop_counts_as_one_to_lose() {
+        for (action, is_saving) in [
+            (Action::Savepoint, true),
+            (Action::Stop, true),
+            (Action::Checkpoint, false),
+        ] {
+            for progress in [Progress::Running, Progress::Unknown(String::new())] {
+                let (mut desk, _) = desk(|| None);
+                desk.reports.push(Report {
+                    action,
+                    ..report("1", progress)
+                });
+                desk.open(facts().target);
+                assert_eq!(desk.dialog.as_ref().unwrap().is_saving(), is_saving);
+            }
+        }
+    }
+
+    #[test]
+    fn a_cancel_goes_out_beside_a_running_savepoint_and_keeps_its_report() {
+        let (mut desk, requests) = desk(|| None);
+        desk.reports.push(Report {
+            action: Action::Savepoint,
+            ..report("1", Progress::Unknown(String::new()))
+        });
+        desk.open(facts().target);
+        let now = Instant::now();
+        let later = now + Duration::from_secs(1);
+        desk.handle_key(KeyCode::Down.into(), now);
+        desk.handle_key(KeyCode::Enter.into(), now);
+        for (word, is_second) in [("3f9a1c", false), ("lose it", true)] {
+            wait(&mut desk, |d| {
+                matches!(stage(d), Stage::Asking { .. })
+                    && d.dialog.as_ref().unwrap().is_second() == is_second
+            });
+            desk.dialog.as_mut().unwrap().drawn(true, now);
+            assert_eq!(posts(&requests), 0);
+            for ch in word.chars() {
+                desk.handle_key(KeyCode::Char(ch).into(), later);
+            }
+            desk.handle_key(KeyCode::Enter.into(), later);
+        }
+        wait(&mut desk, |d| {
+            d.reports.len() == 2 && d.reports[1].progress != Progress::Sending
+        });
+
+        assert_eq!(desk.reports[0].action, Action::Savepoint);
+        assert_eq!(desk.reports[1].action, Action::Cancel);
+        let shown = desk.shown_for(&facts().target).map(|r| r.unwrap().action);
+        assert_eq!(shown, [Action::Cancel, Action::Savepoint]);
+        let requests = requests.lock().unwrap();
+        let changes: Vec<_> = requests.iter().filter(|r| !r.starts_with("GET ")).collect();
+        assert_eq!(
+            changes,
+            [&format!("PATCH /jobs/{}?mode=cancel ", facts().target.jid)]
+        );
+        let text = desk.farewell();
+        assert!(text.contains("trigger id 1: savepoint") && !text.contains("trigger id cancel"));
+    }
+
     #[test]
     fn a_doubt_does_not_hide_where_a_savepoint_is() {
         let (mut desk, _) = desk(|| None);
         desk.reports.push(report("1", Progress::Running));
         desk.reports[0].sending = 2;
+        desk.reports[0].action = Action::Stop;
         let saved = Progress::Saved {
             location: "s3://sp/1".into(),
             job_state: "unknown".into(),
@@ -463,7 +652,12 @@ mod tests {
         assert!(desk.holds_quit());
 
         desk.open(facts().target);
-        assert!(matches!(stage(&desk), Stage::Refused(_)));
+        let dialog = desk.dialog.as_ref().unwrap();
+        assert_eq!(dialog.choices(), [Action::Cancel]);
+        assert!(
+            !dialog.is_saving(),
+            "a savepoint that is there cannot be lost"
+        );
         desk.apply_progress(1, "1", Progress::Succeeded("s3://sp/1".into()));
         assert!(matches!(desk.reports[0].progress, Progress::Succeeded(_)));
     }
@@ -541,10 +735,10 @@ mod tests {
         let mut restarted = facts().target;
         restarted.start_time += 1;
 
-        assert!(desk.latest_for(&restarted).is_none());
+        assert_eq!(desk.shown_for(&restarted).iter().flatten().count(), 0);
         let mut renamed = facts().target;
         renamed.name = "payments".into();
-        assert!(desk.latest_for(&renamed).is_none());
+        assert_eq!(desk.shown_for(&renamed).iter().flatten().count(), 0);
         desk.open(renamed);
         assert!(!desk.dialog.as_ref().unwrap().is_resend());
         desk.open(restarted);

@@ -50,19 +50,17 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 
     frame.render_widget(header_line(app), header);
     let target = app.target();
-    let report = match (&target, &app.desk) {
-        (Some(target), Some(desk)) => desk
-            .latest_for(target)
-            .map(|report| actions::report(report, body.width)),
-        _ => None,
+    let reports = match (&target, &app.desk) {
+        (Some(target), Some(desk)) => desk.shown_for(target),
+        _ => [None, None],
     };
-    let [body, report_area] = Layout::vertical([
-        Constraint::Fill(1),
-        Constraint::Length(report.as_ref().map_or(0, |(_, rows)| *rows)),
-    ])
-    .areas(body);
-    if let Some((report, _)) = report {
-        frame.render_widget(report, report_area);
+    let mut body = body;
+    for report in reports.into_iter().flatten() {
+        let (report, rows) = actions::report(report, body.width);
+        let area;
+        [body, area] =
+            Layout::vertical([Constraint::Fill(1), Constraint::Length(rows)]).areas(body);
+        frame.render_widget(report, area);
     }
     if let View::Node(view) = &mut app.view {
         let config = app.snapshot.as_ref().and_then(loaded_config);

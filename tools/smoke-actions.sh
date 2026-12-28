@@ -94,7 +94,8 @@ docker run --rm --user 0 -v "$name-savepoints:/savepoints" --entrypoint chmod "$
     777 /savepoints
 docker run -d --name "$name-jobmanager" -v "$name-savepoints:/savepoints" "$image" sh -c \
     'export FLINK_PROPERTIES="jobmanager.rpc.address: $(hostname -i)
-execution.checkpointing.savepoint-dir: file:///savepoints"; exec /docker-entrypoint.sh jobmanager' >/dev/null
+execution.checkpointing.savepoint-dir: file:///savepoints
+execution.checkpointing.dir: file:///savepoints/checkpoints"; exec /docker-entrypoint.sh jobmanager' >/dev/null
 address=$(docker inspect -f '{{.NetworkSettings.IPAddress}}' "$name-jobmanager" 2>/dev/null || true)
 [ -n "$address" ] || address=$(docker inspect \
     -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$name-jobmanager")
@@ -106,8 +107,11 @@ until docker logs "$name-jobmanager" 2>&1 | grep -q 'Registering TaskManager'; d
     [ "$tries" -lt 60 ] || fail "the TaskManager did not register"
     sleep 1
 done
-job=$(docker exec "$name-jobmanager" ./bin/flink run -d examples/streaming/StateMachineExample.jar \
-    2>/dev/null | grep -Eo '[0-9a-f]{32}' | tail -1)
+submit() {
+    docker exec "$name-jobmanager" ./bin/flink run -d examples/streaming/StateMachineExample.jar \
+        2>/dev/null | grep -Eo '[0-9a-f]{32}' | tail -1
+}
+job=$(submit)
 # Another network could have a machine at the address of the container.
 python3 -c 'import sys, urllib.request as u; u.urlopen(f"http://{sys.argv[1]}:8081/jobs/{sys.argv[2]}")' \
     "$address" "${job:?}" || fail "$address is not the cluster this script started"
@@ -260,3 +264,30 @@ case $image in
         ;;
 esac
 expect_changes "one request for one stop" 6
+
+# Where the stop failed, the same job still runs.
+if [ "$(state)" = FINISHED ]; then job=$(submit); fi
+checkpoints() {
+    docker exec "$name-jobmanager" sh -c "ls /savepoints/checkpoints/$job | grep -c chk-" || true
+}
+tries=0
+until [ "$(state)" = RUNNING ] && [ "$(checkpoints)" != 0 ]; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 60 ] || fail "the job took no checkpoint"
+    sleep 0.5
+done
+start_flinktop --allow-actions
+press x j j j Enter
+expect "the question says that checkpoints go" 'Its checkpoints will be DELETED. The latest, [0-9]+'
+expect "and asks for the job id" "Type $(echo "$job" | cut -c1-6) and enter"
+sleep 0.7
+press y e s Enter
+expect "yes does not cancel a job" 'That does not match'
+expect_changes "nor is anything sent" 6
+# shellcheck disable=SC2046
+press $(echo "$job" | cut -c1-6 | sed 's/./& /g') Enter
+expect "cancel" 'cancel succeeded: the job is CANCELED'
+[ "$(state)" = CANCELED ] || fail "the job is $(state), not CANCELED"
+[ "$(checkpoints)" = 0 ] || fail "the checkpoints are still there"
+echo "ok   the job is canceled and its checkpoints are gone, as the question said"
+expect_changes "one request for one cancel" 7

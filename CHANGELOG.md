@@ -9,7 +9,7 @@ options.
 ### Added
 
 - With `--allow-actions`, `x` in a job also takes a savepoint, in the directory the cluster is
-  configured with, or stops the job with one.
+  configured with, stops the job with one, or cancels the job without one.
 
 ## 0.9.1 - 2026-12-28
 
