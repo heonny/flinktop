@@ -149,8 +149,8 @@ Not planned: submitting and deleting jars, shutting down the cluster, deleting s
 
 ## Analysis: what is wrong and what to do first
 
-The Web Dashboard shows numbers and leaves it to the reader to know which ones are bad. flinktop
-says so soon after it starts, to someone who does not know Flink well.
+Done in v0.11.0. The Web Dashboard shows numbers and leaves it to the reader to know which ones are
+bad. flinktop says so soon after it starts, to someone who does not know Flink well.
 
 - **A third view, Analysis,** beside Jobs and Cluster. It lists the problems of all jobs and nodes,
   the most severe first. flinktop still opens on the job list. The view's name carries the number
