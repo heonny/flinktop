@@ -48,7 +48,7 @@ expect() {
     tries=0
     until screen | grep -Eq "$2"; do
         tries=$((tries + 1))
-        [ "$tries" -lt 60 ] || fail "$1: no match for: $2"
+        [ "$tries" -lt 120 ] || fail "$1: no match for: $2"
         sleep 0.5
     done
     echo "ok   $1"
@@ -92,40 +92,47 @@ send_blindly() {
 docker volume create "$name-savepoints" >/dev/null
 docker run --rm --user 0 -v "$name-savepoints:/savepoints" --entrypoint chmod "$image" \
     777 /savepoints
-docker run -d --name "$name-jobmanager" -v "$name-savepoints:/savepoints" "$image" sh -c \
-    'export FLINK_PROPERTIES="jobmanager.rpc.address: $(hostname -i)
-execution.checkpointing.savepoint-dir: file:///savepoints
-execution.checkpointing.dir: file:///savepoints/checkpoints"; exec /docker-entrypoint.sh jobmanager' >/dev/null
-address=$(docker inspect -f '{{.NetworkSettings.IPAddress}}' "$name-jobmanager" 2>/dev/null || true)
-[ -n "$address" ] || address=$(docker inspect \
-    -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$name-jobmanager")
-docker run -d --name "$name-taskmanager" -v "$name-savepoints:/savepoints" \
-    -e FLINK_PROPERTIES="jobmanager.rpc.address: $address" "$image" taskmanager >/dev/null
-tries=0
-until docker logs "$name-jobmanager" 2>&1 | grep -q 'Registering TaskManager'; do
-    tries=$((tries + 1))
-    [ "$tries" -lt 60 ] || fail "the TaskManager did not register"
-    sleep 1
-done
 submit() {
     docker exec "$name-jobmanager" ./bin/flink run -d examples/streaming/StateMachineExample.jar \
         2>/dev/null | grep -Eo '[0-9a-f]{32}' | tail -1
 }
-job=$(submit)
-# Another network could have a machine at the address of the container.
-python3 -c 'import sys, urllib.request as u; u.urlopen(f"http://{sys.argv[1]}:8081/jobs/{sys.argv[2]}")' \
-    "$address" "${job:?}" || fail "$address is not the cluster this script started"
 
-python3 "$(dirname "$0")/record-requests.py" "$address:8081" "$log" "$lose" > "$work/port" &
-recorder=$!
-tries=0
-until [ -s "$work/port" ]; do
-    tries=$((tries + 1))
-    [ "$tries" -lt 50 ] || fail "the recorder did not start"
-    sleep 0.1
-done
-port=$(cat "$work/port")
+# Starts a cluster with one more line of configuration, and a job on it.
+start_cluster() {
+    docker run -d --name "$name-jobmanager" -v "$name-savepoints:/savepoints" "$image" sh -c \
+        'export FLINK_PROPERTIES="jobmanager.rpc.address: $(hostname -i)
+execution.checkpointing.savepoint-dir: file:///savepoints
+execution.checkpointing.dir: file:///savepoints/checkpoints
+'"$1"'"; exec /docker-entrypoint.sh jobmanager' >/dev/null
+    address=$(docker inspect -f '{{.NetworkSettings.IPAddress}}' "$name-jobmanager" 2>/dev/null || true)
+    [ -n "$address" ] || address=$(docker inspect \
+        -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$name-jobmanager")
+    docker run -d --name "$name-taskmanager" -v "$name-savepoints:/savepoints" \
+        -e FLINK_PROPERTIES="jobmanager.rpc.address: $address
+taskmanager.numberOfTaskSlots: 2" "$image" taskmanager >/dev/null
+    tries=0
+    until docker logs "$name-jobmanager" 2>&1 | grep -q 'Registering TaskManager'; do
+        tries=$((tries + 1))
+        [ "$tries" -lt 60 ] || fail "the TaskManager did not register"
+        sleep 1
+    done
+    job=$(submit)
+    # Another network could have a machine at the address of the container.
+    python3 -c 'import sys, urllib.request as u; u.urlopen(f"http://{sys.argv[1]}:8081/jobs/{sys.argv[2]}")' \
+        "$address" "${job:?}" || fail "$address is not the cluster this script started"
 
+    python3 "$(dirname "$0")/record-requests.py" "$address:8081" "$log" "$lose" > "$work/port" &
+    recorder=$!
+    tries=0
+    until [ -s "$work/port" ]; do
+        tries=$((tries + 1))
+        [ "$tries" -lt 50 ] || fail "the recorder did not start"
+        sleep 0.1
+    done
+    port=$(cat "$work/port")
+}
+
+start_cluster 'jobmanager.scheduler: default'
 start_flinktop
 send_blindly
 for section in 2 3 4 5 1; do
@@ -243,6 +250,8 @@ expect_changes "one request for one savepoint" 5
 sleep 3
 expect "the job runs" 'RUNNING +duration'
 press x j j Enter
+expect "no rescale without the Adaptive Scheduler" 'needs the Adaptive Scheduler'
+press Escape x j j j Enter
 expect "the question says that the job ends" 'then stops'
 expect "and asks for the job id" "Type $(echo "$job" | cut -c1-6) and enter"
 sleep 0.7
@@ -277,7 +286,7 @@ until [ "$(state)" = RUNNING ] && [ "$(checkpoints)" != 0 ]; do
     sleep 0.5
 done
 start_flinktop --allow-actions
-press x j j j Enter
+press x j j j j Enter
 expect "the question says that checkpoints go" 'Its checkpoints will be DELETED. The latest, [0-9]+'
 expect "and asks for the job id" "Type $(echo "$job" | cut -c1-6) and enter"
 sleep 0.7
@@ -291,3 +300,33 @@ expect "cancel" 'cancel succeeded: the job is CANCELED'
 [ "$(checkpoints)" = 0 ] || fail "the checkpoints are still there"
 echo "ok   the job is canceled and its checkpoints are gone, as the question said"
 expect_changes "one request for one cancel" 7
+
+tmux kill-session -t "$session"
+kill "$recorder"
+docker rm -f "$name-jobmanager" "$name-taskmanager" >/dev/null
+rm -f "${work:?}/port"
+start_cluster 'jobmanager.scheduler: adaptive'
+tries=0
+until [ "$(state)" = RUNNING ]; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 60 ] || fail "the job does not run"
+    sleep 0.5
+done
+start_flinktop --allow-actions
+press x j j Enter
+expect "the vertices and their parallelism" 'now 1, at most 1 +new: _'
+press 2 Enter
+expect "the question says that the job starts again" 'now 1, new 2'
+sleep 0.7
+press y e s Enter
+expect "yes does not rescale a job" 'That does not match'
+expect_changes "nor is anything sent" 7
+# shellcheck disable=SC2046
+press $(echo "$job" | cut -c1-6 | sed 's/./& /g') Enter
+expect "rescale" 'rescale \(#1 .*, now 1, new 2\) succeeded'
+now=$(python3 -c 'import json, sys, urllib.request as u
+job = json.load(u.urlopen(f"http://{sys.argv[1]}:8081/jobs/{sys.argv[2]}"))
+print(job["state"], *[vertex["parallelism"] for vertex in job["vertices"]])' "$address" "$job")
+[ "$now" = "RUNNING 2 1" ] || fail "the job is $now"
+echo "ok   only the chosen vertex has another parallelism"
+expect_changes "one request for one rescale" 8

@@ -1,12 +1,13 @@
 //! The steps between choosing an action and sending it. Only this module can make a
 //! `Confirmed`, without which nothing is sent, and only `Dialog` can move its own stage.
 
+use std::fmt;
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use unicode_width::UnicodeWidthChar;
 
-use super::{Action, Facts, Target};
+use super::{Action, Facts, Requirements, Target, Vertex, Wanted, requirements};
 
 /// Keys typed before the question appeared can still arrive after it, as over a slow SSH
 /// connection.
@@ -19,6 +20,7 @@ pub struct Confirmed {
     facts: Facts,
     trigger_id: String,
     is_resend: bool,
+    wanted: Vec<Wanted>,
 }
 
 impl Confirmed {
@@ -33,6 +35,28 @@ impl Confirmed {
     /// The directory the question named.
     pub fn savepoint_dir(&self) -> Option<&str> {
         self.facts.savepoint_dir.as_ref().ok()?.as_deref()
+    }
+
+    pub fn wanted(&self) -> &[Wanted] {
+        &self.wanted
+    }
+
+    /// Of all vertices, as Flink wants them.
+    pub fn requirements(&self) -> Requirements {
+        requirements(&self.facts, &self.wanted)
+    }
+
+    /// Whether every vertex runs with the parallelism asked for already.
+    pub fn changes_nothing_now(&self) -> bool {
+        let changes = changes(&self.facts, &self.wanted);
+        changes.iter().all(|change| change.is_as_now())
+    }
+
+    /// Empty for all but a rescale.
+    pub fn what_changes(&self) -> String {
+        let changes = changes(&self.facts, &self.wanted);
+        let changes: Vec<_> = changes.iter().map(Change::to_string).collect();
+        changes.join("; ")
     }
 
     pub fn trigger_id(&self) -> &str {
@@ -51,8 +75,56 @@ impl Confirmed {
             facts: super::tests::facts(),
             trigger_id: trigger_id.to_owned(),
             is_resend,
+            wanted: Vec::new(),
         }
     }
+
+    #[cfg(test)]
+    pub fn rescale_for_test(facts: Facts, wanted: Vec<Wanted>) -> Self {
+        Self {
+            facts,
+            wanted,
+            ..Self::for_test(Action::Rescale, "", false)
+        }
+    }
+}
+
+/// Another parallelism for a vertex.
+pub struct Change<'a> {
+    /// As in the table of vertices. Names can differ in their last characters only.
+    number: usize,
+    vertex: &'a Vertex,
+    to: i64,
+}
+
+impl Change<'_> {
+    pub fn is_as_now(&self) -> bool {
+        self.vertex.parallelism == self.to
+    }
+}
+
+impl fmt::Display for Change<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let Self { number, vertex, to } = self;
+        let Vertex {
+            name, parallelism, ..
+        } = vertex;
+        write!(f, "#{number} {name}, now {parallelism}, new {to}")
+    }
+}
+
+pub fn changes<'a>(facts: &'a Facts, wanted: &[Wanted]) -> Vec<Change<'a>> {
+    let vertices = facts.vertices.iter().flatten().flatten().enumerate();
+    vertices
+        .filter_map(|(at, vertex)| {
+            let wanted = wanted.iter().find(|w| w.id == vertex.id)?;
+            Some(Change {
+                number: at + 1,
+                vertex,
+                to: wanted.parallelism,
+            })
+        })
+        .collect()
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -61,6 +133,14 @@ pub enum Stage {
     Loading,
     /// Nothing was sent, and why.
     Refused(String),
+    /// Taking the new parallelism of each vertex.
+    Editing {
+        facts: Facts,
+        /// By vertex. Empty leaves it as it is.
+        typed: Vec<String>,
+        selected: usize,
+        note: Option<String>,
+    },
     Asking {
         facts: Facts,
         input: String,
@@ -83,8 +163,11 @@ pub struct Dialog {
     is_saving: bool,
     /// Whether a cancel of unknown outcome was sent before.
     was_cancel_sent: bool,
+    /// Whether a rescale is not over, which may start the job again at any time.
+    is_rescaling: bool,
     /// The question whether to lose a savepoint, after the one whether to cancel.
     is_second: bool,
+    wanted: Vec<Wanted>,
     stage: Stage,
 }
 
@@ -111,7 +194,9 @@ impl Dialog {
             resend,
             is_saving: false,
             was_cancel_sent: false,
+            is_rescaling: false,
             is_second: false,
+            wanted: Vec::new(),
             stage: Stage::Menu,
         }
     }
@@ -130,6 +215,17 @@ impl Dialog {
             was_cancel_sent,
             ..self
         }
+    }
+
+    pub fn with_rescale_open(self, is_rescaling: bool) -> Self {
+        Self {
+            is_rescaling,
+            ..self
+        }
+    }
+
+    pub fn is_rescaling(&self) -> bool {
+        self.is_rescaling
     }
 
     pub fn with_savepoint_running(self, is_saving: bool) -> Self {
@@ -151,13 +247,17 @@ impl Dialog {
         &self.target
     }
 
-    /// Flink takes no id for a cancel. The one here only tells its report from that of the
-    /// action it may end.
+    /// Where Flink takes no id, it only tells the report from that of the action beside it.
     pub fn trigger_id(&self) -> String {
-        match self.action {
-            Action::Cancel => format!("cancel-{}", self.trigger_id),
-            _ => self.trigger_id.clone(),
+        if self.action.has_id() {
+            self.trigger_id.clone()
+        } else {
+            format!("{}-{}", self.action.noun(), self.trigger_id)
         }
+    }
+
+    pub fn wanted(&self) -> &[Wanted] {
+        &self.wanted
     }
 
     pub fn is_resend(&self) -> bool {
@@ -227,7 +327,7 @@ impl Dialog {
         }
         match self.action {
             Action::Checkpoint | Action::Savepoint => "yes",
-            Action::Stop | Action::Cancel => match jid.get(..LENGTH) {
+            Action::Rescale | Action::Stop | Action::Cancel => match jid.get(..LENGTH) {
                 // Such ids are the same on many clusters.
                 Some(start) if start.bytes().any(|b| b != b'0') => start,
                 _ if can_be_typed_as_shown(name) => name,
@@ -250,6 +350,39 @@ impl Dialog {
                 match key.code {
                     KeyCode::Down | KeyCode::Char('j') => self.choose(1),
                     KeyCode::Up | KeyCode::Char('k') => self.choose(-1),
+                    _ => {}
+                }
+                Reaction::None
+            }
+            Stage::Editing {
+                facts,
+                typed,
+                selected,
+                note,
+            } => {
+                match key.code {
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        *selected = (*selected + 1).min(typed.len().saturating_sub(1));
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => *selected = selected.saturating_sub(1),
+                    KeyCode::Char(digit) if digit.is_ascii_digit() => {
+                        typed[*selected].push(digit);
+                    }
+                    KeyCode::Backspace => {
+                        typed[*selected].pop();
+                    }
+                    KeyCode::Enter => match wanted(facts, typed) {
+                        Ok(wanted) => {
+                            self.wanted = wanted;
+                            self.stage = Stage::Asking {
+                                facts: facts.clone(),
+                                input: String::new(),
+                                shown_at: None,
+                                note: None,
+                            };
+                        }
+                        Err(reason) => *note = Some(reason),
+                    },
                     _ => {}
                 }
                 Reaction::None
@@ -326,6 +459,7 @@ impl Dialog {
                         facts,
                         trigger_id: self.trigger_id(),
                         is_resend: self.is_resend(),
+                        wanted: self.wanted.clone(),
                     });
                 }
                 self.is_second = true;
@@ -338,14 +472,49 @@ impl Dialog {
             Stage::Loading => None,
             _ => return None,
         };
-        self.stage = Stage::Asking {
-            facts,
-            input: String::new(),
-            shown_at: None,
-            note,
+        self.stage = if self.action == Action::Rescale {
+            let vertices = facts.vertices.iter().flatten().flatten().count();
+            Stage::Editing {
+                facts,
+                typed: vec![String::new(); vertices],
+                selected: 0,
+                note: note.map(Into::into),
+            }
+        } else {
+            Stage::Asking {
+                facts,
+                input: String::new(),
+                shown_at: None,
+                note,
+            }
         };
         None
     }
+}
+
+fn wanted(facts: &Facts, typed: &[String]) -> Result<Vec<Wanted>, String> {
+    let mut wanted = Vec::new();
+    let vertices = facts.vertices.iter().flatten().flatten();
+    for (at, (vertex, typed)) in vertices.zip(typed).enumerate() {
+        if typed.is_empty() {
+            continue;
+        }
+        let most = vertex.max_parallelism;
+        let parallelism = typed.parse().ok().filter(|n| (1..=most).contains(n));
+        let Some(parallelism) = parallelism else {
+            return Err(format!("#{} takes 1 to {most}, not {typed}.", at + 1));
+        };
+        if parallelism != vertex.bounds.upper_bound {
+            wanted.push(Wanted {
+                id: vertex.id.clone(),
+                parallelism,
+            });
+        }
+    }
+    if wanted.is_empty() {
+        return Err("No vertex gets another parallelism.".into());
+    }
+    Ok(wanted)
 }
 
 fn can_be_typed_as_shown(name: &str) -> bool {
@@ -356,7 +525,7 @@ fn can_be_typed_as_shown(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::super::Snapshots;
-    use super::super::tests::{TRIGGER, facts};
+    use super::super::tests::{TRIGGER, facts, rescalable};
     use super::*;
 
     fn asking(now: Instant) -> Dialog {
@@ -509,6 +678,7 @@ mod tests {
         assert_eq!(dialog.action(), Action::Checkpoint);
         for action in [
             Action::Savepoint,
+            Action::Rescale,
             Action::Stop,
             Action::Cancel,
             Action::Cancel,
@@ -516,7 +686,7 @@ mod tests {
             dialog.handle_key(KeyCode::Char('j').into(), now);
             assert_eq!(dialog.action(), action);
         }
-        for _ in 0..2 {
+        for _ in 0..3 {
             dialog.handle_key(KeyCode::Char('k').into(), now);
         }
         dialog.handle_key(KeyCode::Enter.into(), now);
@@ -541,9 +711,10 @@ mod tests {
             facts.target.jid = jid.into();
             facts.target.name = name.into();
             let mut dialog = Dialog::new(facts.target.clone(), TRIGGER.into(), None);
-            for key in [KeyCode::Down, KeyCode::Down, KeyCode::Enter] {
+            for key in [KeyCode::Down, KeyCode::Down, KeyCode::Down, KeyCode::Enter] {
                 dialog.handle_key(key.into(), now);
             }
+            assert_eq!(dialog.action(), Action::Stop);
             dialog.apply(Ok(facts));
             dialog.drawn(true, now);
             dialog
@@ -594,6 +765,82 @@ mod tests {
         later_facts.state = "RESTARTING".into();
         let confirmed = dialog.apply(Ok(later_facts)).unwrap();
         assert_eq!(confirmed.action(), Action::Cancel);
+    }
+
+    fn rescaling(typed: &[&str]) -> Dialog {
+        let mut dialog = Dialog::new(facts().target, TRIGGER.into(), None);
+        let now = Instant::now();
+        for key in [KeyCode::Down, KeyCode::Down, KeyCode::Enter] {
+            dialog.handle_key(key.into(), now);
+        }
+        assert_eq!(dialog.action(), Action::Rescale);
+        assert!(dialog.apply(Ok(rescalable())).is_none());
+        for typed in typed {
+            for ch in typed.chars() {
+                dialog.handle_key(KeyCode::Char(ch).into(), now);
+            }
+            dialog.handle_key(KeyCode::Down.into(), now);
+        }
+        dialog.handle_key(KeyCode::Enter.into(), now);
+        dialog
+    }
+
+    #[test]
+    fn a_rescale_takes_only_a_parallelism_that_can_be_and_differs() {
+        for (typed, why) in [
+            (&["", ""][..], "No vertex"),
+            (&["2", "1"], "No vertex"),
+            (&["0"], "#1 takes 1 to 128"),
+            (&["129"], "#1 takes 1 to 128"),
+            (&["99999999999999999999"], "#1 takes 1 to 128"),
+            (&["3", "2"], "#2 takes 1 to 1"),
+        ] {
+            let dialog = rescaling(typed);
+            let Stage::Editing { note, .. } = dialog.stage() else {
+                panic!("{typed:?} is asked about");
+            };
+            assert!(note.as_ref().unwrap().starts_with(why), "{note:?}");
+        }
+        let mut dialog = rescaling(&["129"]);
+        dialog.handle_key(KeyCode::Up.into(), Instant::now());
+        dialog.handle_key(KeyCode::Backspace.into(), Instant::now());
+        dialog.handle_key(KeyCode::Enter.into(), Instant::now());
+        assert_eq!(dialog.wanted()[0].parallelism, 12);
+    }
+
+    #[test]
+    fn a_rescale_is_sent_as_typed_after_the_job_id_and_a_second_look() {
+        let now = Instant::now();
+        let later = now + DEAF_FOR;
+        let ask = || {
+            let mut dialog = rescaling(&["3"]);
+            assert_eq!(
+                answer(&mut dialog, "3f9a1c", now),
+                Reaction::None,
+                "too early"
+            );
+            dialog.drawn(true, now);
+            assert_eq!(answer(&mut dialog, "yes", later), Reaction::None);
+            assert_eq!(answer(&mut dialog, "3f9a1c", later), Reaction::ReadFacts);
+            dialog
+        };
+        let confirmed = ask().apply(Ok(rescalable())).unwrap();
+        let wanted = Wanted {
+            id: "a1".into(),
+            parallelism: 3,
+        };
+        assert_eq!(confirmed.wanted(), [wanted]);
+
+        let mut changed = rescalable();
+        changed.vertices.as_mut().unwrap().as_mut().unwrap()[0]
+            .bounds
+            .upper_bound = 5;
+        let mut dialog = ask();
+        assert!(dialog.apply(Ok(changed)).is_none());
+        let Stage::Editing { typed, note, .. } = dialog.stage() else {
+            panic!("it goes on with what was typed for another state");
+        };
+        assert!(typed.iter().all(String::is_empty) && note.is_some());
     }
 
     #[test]

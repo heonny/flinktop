@@ -5,11 +5,11 @@ use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph, Widget, Wrap};
 
-use crate::actions::confirm::{Dialog, Stage};
+use crate::actions::confirm::{Change, Dialog, Stage, changes};
 use crate::actions::desk::Report;
-use crate::actions::{Action, Facts, Progress};
+use crate::actions::{Action, Checkpoint, Facts, Progress};
 
-use super::{MUTED, format_duration, state_style};
+use super::{MUTED, ellipsize, format_duration, state_style};
 
 const WIDTH: u16 = 76;
 
@@ -26,9 +26,11 @@ fn report_line(report: &Report) -> Line<'static> {
     let color = match &report.progress {
         Progress::Succeeded(_) => Color::Green,
         Progress::Failed { .. } | Progress::Rejected { .. } => Color::Red,
-        Progress::Sending | Progress::Running | Progress::Unknown(_) | Progress::Saved { .. } => {
-            Color::Yellow
-        }
+        Progress::Sending
+        | Progress::Running
+        | Progress::Unknown(_)
+        | Progress::Waiting(_)
+        | Progress::Saved { .. } => Color::Yellow,
     };
     Line::styled(format!(" {}", report.summary()), Style::new().fg(color))
 }
@@ -111,6 +113,22 @@ fn lines(dialog: &Dialog, url: &str) -> Vec<Line<'static>> {
             lines.push(reason.clone().yellow().into());
             lines.push("Nothing was sent.".into());
         }
+        Stage::Editing {
+            facts,
+            typed,
+            selected,
+            note,
+        } => {
+            lines.push(facts.target.name.clone().bold().into());
+            lines.push(Line::default());
+            lines.extend(vertex_rows(facts, typed, *selected));
+            lines.push(Line::default());
+            if let Some(note) = note {
+                lines.push(note.clone().yellow().bold().into());
+            }
+            let keys = "j/k move  0-9 new parallelism  enter go on. It asks before it sends.";
+            lines.push(keys.fg(MUTED).into());
+        }
         Stage::Asking {
             facts, input, note, ..
         } => {
@@ -151,6 +169,7 @@ fn question(dialog: &Dialog, facts: &Facts) -> Vec<Line<'static>> {
         Line::default(),
     ];
     match dialog.action() {
+        Action::Rescale => lines.extend(what_a_rescale_does(dialog, facts)),
         Action::Cancel => lines.extend(what_a_cancel_loses(dialog, facts)),
         Action::Checkpoint => {
             lines.push("The job keeps running and takes one checkpoint now.".into());
@@ -199,6 +218,9 @@ fn question(dialog: &Dialog, facts: &Facts) -> Vec<Line<'static>> {
             if snapshots.running_savepoints > 0 {
                 let text = "A savepoint of this job is already being taken, maybe by someone else.";
                 lines.push(text.yellow().into());
+                if dialog.action() == Action::Rescale {
+                    lines.push("A restart of the job may make it fail.".yellow().into());
+                }
             } else if snapshots.has_unlisted {
                 lines.push(UNKNOWN_SAVEPOINT.into());
             }
@@ -213,6 +235,11 @@ fn question(dialog: &Dialog, facts: &Facts) -> Vec<Line<'static>> {
             }
         }
         Err(_) => lines.push(UNKNOWN_SAVEPOINT.into()),
+    }
+    let is_savepoint = matches!(dialog.action(), Action::Savepoint | Action::Stop);
+    if dialog.is_rescaling() && is_savepoint {
+        let text = "A rescale of this job is not over. The restart it brings may make this fail.";
+        lines.push(text.yellow().into());
     }
     if dialog.is_second() {
         let text = "A savepoint of this job may not be finished. Canceling now loses it.";
@@ -232,12 +259,100 @@ fn question(dialog: &Dialog, facts: &Facts) -> Vec<Line<'static>> {
             .into(),
         );
     }
-    if dialog.action() != Action::Cancel {
+    if dialog.action().has_id() {
         let id = format!("trigger id {}", dialog.trigger_id());
         lines.push(id.fg(MUTED).into());
     }
     lines.push(Line::default());
     lines
+}
+
+/// At most as many rows as leave room for the rest in a terminal of 24 rows.
+fn vertex_rows(facts: &Facts, typed: &[String], selected: usize) -> Vec<Line<'static>> {
+    const MOST_ROWS: usize = 12;
+    let vertices: Vec<_> = facts.vertices.iter().flatten().flatten().collect();
+    let first = (selected + 1).saturating_sub(MOST_ROWS);
+    let rows = vertices.iter().zip(typed).enumerate();
+    let mut lines: Vec<Line> = rows
+        .skip(first)
+        .take(MOST_ROWS)
+        .map(|(at, (vertex, typed))| {
+            let name = ellipsize(Span::raw(vertex.name.as_str()), NAME_WIDTH);
+            let (now, most) = (vertex.parallelism, vertex.bounds.upper_bound);
+            let new = if at == selected {
+                format!("{typed}_")
+            } else {
+                typed.clone()
+            };
+            let row = format!(" #{} {name}  now {now}, at most {most}  new: ", at + 1);
+            let row = if at == selected {
+                row.reversed()
+            } else {
+                row.into()
+            };
+            Line::from(vec![row, new.bold()])
+        })
+        .collect();
+    if vertices.len() > MOST_ROWS {
+        let text = format!(" vertex {} of {}", selected + 1, vertices.len());
+        lines.push(text.fg(MUTED).into());
+    }
+    lines
+}
+
+const NAME_WIDTH: usize = 34;
+
+fn what_a_rescale_does(dialog: &Dialog, facts: &Facts) -> Vec<Line<'static>> {
+    let changes = changes(facts, dialog.wanted());
+    let what = if changes.iter().all(Change::is_as_now) {
+        "Only the most each vertex may use changes. The job runs with it already."
+    } else {
+        "The job starts again from its latest checkpoint, with another parallelism."
+    };
+    let mut lines: Vec<Line> = vec![what.yellow().bold().into()];
+    lines.extend(changes.iter().map(|change| format!("  {change}").into()));
+    let latest = facts
+        .snapshots
+        .as_ref()
+        .map(|s| (s.latest_checkpoint.as_ref(), s.restored_from.as_ref()));
+    lines.push(match latest {
+        Ok((Some(latest), _)) => {
+            let age = age(latest);
+            format!(
+                "The latest, {}, was {age}. What came after it is done again.",
+                latest.id
+            )
+            .into()
+        }
+        Ok((None, Some(_))) => {
+            "It has completed no checkpoint since it was restored, so what it did since may be \
+             lost."
+                .red()
+                .bold()
+                .into()
+        }
+        Ok((None, None)) => "It has no completed checkpoint yet. Without one, its state is lost."
+            .red()
+            .bold()
+            .into(),
+        Err(_) => {
+            "Whether it has a completed checkpoint is unknown. Without one, its state is lost."
+                .yellow()
+                .into()
+        }
+    });
+    lines.push("Output that is not exactly-once may then appear twice.".into());
+    let text = "Flink may wait for the next checkpoint first. With too few slots, it settles for \
+                fewer than asked.";
+    lines.push(text.into());
+    lines
+}
+
+fn age(checkpoint: &Checkpoint) -> String {
+    checkpoint.age_ms.map_or_else(
+        || "of unknown age".into(),
+        |age| format!("{} old when this was read", format_duration(age)),
+    )
 }
 
 fn what_a_cancel_loses(dialog: &Dialog, facts: &Facts) -> Vec<Line<'static>> {
@@ -276,11 +391,7 @@ fn what_happens_to_the_checkpoints(facts: &Facts) -> Vec<Line<'static>> {
         };
         return vec![text.red().bold().into()];
     };
-    let age = latest.age_ms.map_or_else(
-        || "of unknown age".into(),
-        |age| format!("{} old when this was read", format_duration(age)),
-    );
-    let which = format!("The latest, {}, was {age}.", latest.id);
+    let which = format!("The latest, {}, was {}.", latest.id, age(latest));
     let (path, becomes) = match (&latest.path, facts.keeps_checkpoints) {
         (None, _) => {
             let text = format!("Its checkpoints are only in the JobManager's memory. {which}");
@@ -320,7 +431,7 @@ mod tests {
     use ratatui::crossterm::event::KeyCode;
 
     use super::*;
-    use crate::actions::{Checkpoint, Snapshots};
+    use crate::actions::Snapshots;
 
     fn draw(width: u16, height: u16, is_resend: bool, facts: Facts) -> (bool, String) {
         let resend = is_resend.then_some(Action::Checkpoint);
@@ -413,7 +524,7 @@ mod tests {
     #[test]
     fn the_stop_question_says_that_the_job_ends_and_what_to_type() {
         let mut dialog = Dialog::new(facts().target, "abc123".into(), None);
-        for _ in 0..2 {
+        for _ in 0..3 {
             dialog.handle_key(KeyCode::Down.into(), std::time::Instant::now());
         }
         let local = Facts {
@@ -446,10 +557,143 @@ mod tests {
     }
 
     #[test]
+    fn a_savepoint_question_tells_of_a_rescale_that_is_not_over() {
+        for (downs, is_told) in [(0, false), (1, true), (3, true)] {
+            let mut dialog =
+                Dialog::new(facts().target, String::new(), None).with_rescale_open(true);
+            for _ in 0..downs {
+                dialog.handle_key(KeyCode::Down.into(), std::time::Instant::now());
+            }
+            let screen = draw_question(80, 24, dialog, facts()).1;
+            assert_eq!(
+                screen.contains("A rescale of this job is not over"),
+                is_told
+            );
+        }
+    }
+
+    #[test]
+    fn a_rescale_shows_the_vertices_and_then_what_it_does() {
+        let now = std::time::Instant::now();
+        let draw = |dialog: &Dialog| {
+            let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+            let mut fits = false;
+            terminal
+                .draw(|frame| fits = render(frame, frame.area(), dialog, "http://flink:8081"))
+                .unwrap();
+            let screen = terminal.backend().to_string();
+            assert!(fits, "{screen}");
+            screen
+        };
+        let ask = |facts: Facts| {
+            let mut dialog = Dialog::new(facts.target.clone(), "abc123".into(), None);
+            for key in [KeyCode::Down, KeyCode::Down, KeyCode::Enter] {
+                dialog.handle_key(key.into(), now);
+            }
+            dialog.apply(Ok(facts));
+            dialog.handle_key(KeyCode::Char('3').into(), now);
+            let edit = draw(&dialog);
+            dialog.handle_key(KeyCode::Enter.into(), now);
+            (edit, draw(&dialog))
+        };
+        let mut facts = crate::actions::tests::rescalable();
+        facts.snapshots.as_mut().unwrap().running_savepoints = 1;
+        let (edit, screen) = ask(facts.clone());
+        assert!(
+            edit.contains("#1 Source  now 2, at most 2  new: 3_"),
+            "{edit}"
+        );
+        assert!(edit.contains("#2 Sink  now 1, at most 1"), "{edit}");
+        for part in [
+            "starts again from its latest checkpoint",
+            "#1 Source, now 2, new 3",
+            "no completed checkpoint yet",
+            "may then appear twice",
+            "too few slots",
+            "already being taken",
+            "may make it fail",
+            "Type 3f9a1c",
+        ] {
+            assert!(screen.contains(part), "{part}\n{screen}");
+        }
+        assert!(!screen.contains("Sink") && !screen.contains("trigger id"));
+
+        facts.snapshots.as_mut().unwrap().latest_checkpoint = Some(Checkpoint {
+            id: 41,
+            age_ms: Some(32_000),
+            path: None,
+        });
+        assert!(ask(facts.clone()).1.contains("The latest, 41, was 32s old"));
+        let mut restored = facts.clone();
+        let snapshots = restored.snapshots.as_mut().unwrap();
+        snapshots.latest_checkpoint = None;
+        snapshots.restored_from = Some("s3://sp/0".into());
+        assert!(ask(restored).1.contains("since it was restored"));
+        let mut lacking = facts.clone();
+        let vertices = lacking.vertices.as_mut().unwrap().as_mut().unwrap();
+        vertices[0].parallelism = 3;
+        vertices[0].bounds.upper_bound = 9;
+        assert!(ask(lacking).1.contains("runs with it already"));
+
+        let mut alike = facts.clone();
+        for (at, vertex) in alike
+            .vertices
+            .as_mut()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .iter_mut()
+            .enumerate()
+        {
+            vertex.name = format!("Window(TumblingEventTimeWindows(60000)) -> Sink: orders-{at}");
+        }
+        assert!(
+            ask(alike).1.contains("orders-0"),
+            "the end of the name tells it"
+        );
+
+        let mut dialog = Dialog::new(facts.target.clone(), String::new(), None);
+        for key in [KeyCode::Down, KeyCode::Down, KeyCode::Enter] {
+            dialog.handle_key(key.into(), now);
+        }
+        dialog.apply(Ok(facts.clone()));
+        dialog.handle_key(KeyCode::Enter.into(), now);
+        assert!(draw(&dialog).contains("No vertex gets another parallelism"));
+
+        facts.snapshots = Err("503".into());
+        assert!(
+            ask(facts.clone())
+                .1
+                .contains("completed checkpoint is unknown")
+        );
+
+        let vertices = facts.vertices.as_mut().unwrap().as_mut().unwrap();
+        *vertices = (0..30)
+            .map(|at| crate::actions::Vertex {
+                name: format!("V{at}"),
+                ..vertices[0].clone()
+            })
+            .collect();
+        let mut dialog = Dialog::new(facts.target.clone(), String::new(), None);
+        for key in [KeyCode::Down, KeyCode::Down, KeyCode::Enter] {
+            dialog.handle_key(key.into(), now);
+        }
+        dialog.apply(Ok(facts));
+        for _ in 0..40 {
+            dialog.handle_key(KeyCode::Down.into(), now);
+        }
+        let screen = draw(&dialog);
+        assert!(
+            screen.contains("V29") && screen.contains("vertex 30 of 30"),
+            "{screen}"
+        );
+    }
+
+    #[test]
     fn the_cancel_question_says_what_becomes_of_the_checkpoints() {
         let ask = |facts: Facts| {
             let mut dialog = Dialog::new(facts.target.clone(), "abc123".into(), None);
-            for _ in 0..3 {
+            for _ in 0..4 {
                 dialog.handle_key(KeyCode::Down.into(), std::time::Instant::now());
             }
             let (fits, screen) = draw_question(80, 24, dialog, facts);

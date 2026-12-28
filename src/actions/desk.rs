@@ -14,6 +14,8 @@ pub struct Report {
     pub target: Target,
     pub trigger_id: String,
     pub progress: Progress,
+    /// What a rescale asked for, or empty.
+    asked: String,
     /// Which sending `progress` belongs to; the same request can be sent again.
     sending: u64,
 }
@@ -26,12 +28,16 @@ impl Report {
             target: super::tests::facts().target,
             trigger_id: String::new(),
             progress,
+            asked: String::new(),
             sending: 0,
         }
     }
 
     pub fn summary(&self) -> String {
-        let what = self.action.noun();
+        let what = match self.asked.as_str() {
+            "" => self.action.noun().to_owned(),
+            asked => format!("{} ({asked})", self.action.noun()),
+        };
         let state = match &self.progress {
             Progress::Sending => "sending".into(),
             Progress::Running => "running".into(),
@@ -40,6 +46,7 @@ impl Report {
                 location,
                 job_state,
             } => format!("saved, job is {job_state}, not seen to finish yet: {location}"),
+            Progress::Waiting(why) => format!("not done yet: {why}"),
             Progress::Succeeded(result) => format!("succeeded: {result}"),
             Progress::Failed { cause, job_state } => {
                 format!("failed, job is {job_state}: {}", root_cause(cause))
@@ -119,9 +126,8 @@ impl Desk {
         [latest, beside]
     }
 
-    fn has_open_cancel(&self, target: &Target) -> bool {
-        self.open_reports(target)
-            .any(|r| r.action == Action::Cancel)
+    fn has_open(&self, target: &Target, action: Action) -> bool {
+        self.open_reports(target).any(|r| r.action == action)
     }
 
     fn open_reports(&self, target: &Target) -> impl Iterator<Item = &Report> {
@@ -132,17 +138,22 @@ impl Desk {
     /// While an action on the job is not over, no other can start but a cancel. One of
     /// unknown outcome can only be sent again, under its own id. A cancel of unknown outcome
     /// locks nothing, or canceling again would be all that is left for a job that runs on.
+    /// Nor does a rescale that is unknown or waits, as only another one can take it back.
     fn lock(&self, target: &Target) -> Lock {
         let is_unknown = |r: &Report| matches!(r.progress, Progress::Unknown(_));
-        let is_cancel = |r: &&Report| r.action == Action::Cancel;
+        let locks = |r: &&Report| match r.progress {
+            Progress::Unknown(_) => r.action.has_id(),
+            Progress::Waiting(_) => false,
+            _ => true,
+        };
         if self
             .open_reports(target)
-            .filter(is_cancel)
-            .any(|r| !is_unknown(r))
+            .filter(locks)
+            .any(|r| r.action == Action::Cancel)
         {
             return Lock::Busy;
         }
-        match self.open_reports(target).find(|r| !is_cancel(r)) {
+        match self.open_reports(target).find(locks) {
             None => Lock::Free,
             Some(report) if is_unknown(report) => {
                 Lock::Resend(report.trigger_id.clone(), report.action)
@@ -168,11 +179,13 @@ impl Desk {
             };
         self.dialog_number += 1;
         // An open cancel is of unknown outcome here, or `lock` would have been `Busy`.
-        let was_canceled = self.has_open_cancel(dialog.target());
+        let was_canceled = self.has_open(dialog.target(), Action::Cancel);
+        let is_rescaling = self.has_open(dialog.target(), Action::Rescale);
         self.dialog = Some(
             dialog
                 .with_savepoint_running(is_saving)
-                .with_cancel_sent(was_canceled),
+                .with_cancel_sent(was_canceled)
+                .with_rescale_open(is_rescaling),
         );
     }
 
@@ -185,9 +198,11 @@ impl Desk {
             Reaction::Close => self.dialog = None,
             Reaction::ReadFacts => {
                 let (actions, events) = (self.actions.clone(), self.events.0.clone());
-                let (number, jid) = (self.dialog_number, dialog.target().jid.clone());
+                let (number, action) = (self.dialog_number, dialog.action());
+                let jid = dialog.target().jid.clone();
                 thread::spawn(move || {
-                    let _ = events.send(DeskEvent::Facts(number, Box::new(actions.facts(&jid))));
+                    let facts = Box::new(actions.facts(&jid, action));
+                    let _ = events.send(DeskEvent::Facts(number, facts));
                 });
             }
         }
@@ -260,6 +275,7 @@ impl Desk {
             target: confirmed.target().clone(),
             trigger_id: trigger_id.clone(),
             progress: Progress::Sending,
+            asked: confirmed.what_changes(),
             sending,
         });
         let (actions, events) = (self.actions.clone(), self.events.0.clone());
@@ -291,9 +307,9 @@ impl Desk {
     pub fn farewell(&self) -> String {
         let mut text = String::new();
         for report in &self.reports {
-            let id = match report.action {
-                Action::Cancel => String::new(),
-                _ => format!(", trigger id {}", report.trigger_id),
+            let id = match report.action.has_id() {
+                true => format!(", trigger id {}", report.trigger_id),
+                false => String::new(),
             };
             text += &format!(
                 "{} ({}){id}: {}\n",
@@ -336,7 +352,7 @@ mod tests {
                     r#"{"interval":2000,"tolerable_failed_checkpoints":0}"#
                 }
                 "config" if !request.contains("jobmanager") => {
-                    r#"{"features":{"web-cancel":true}}"#
+                    r#"{"features":{"web-cancel":true,"web-rescale":false}}"#
                 }
                 "checkpoints" => r#"{"history":[],"counts":{"in_progress":0}}"#,
                 "config" => r#"[{"key":"state.savepoints.dir","value":"s3://sp"}]"#,
@@ -515,10 +531,92 @@ mod tests {
         assert_eq!(desk.reports[0].progress, end);
     }
 
+    #[test]
+    fn a_rescale_leaves_a_trace_of_what_it_asked_for() {
+        let (actions, requests) = serve(|request| {
+            let body = match request {
+                r if !r.starts_with("GET") => return None,
+                r if r.ends_with("/resource-requirements") => {
+                    r#"{"a1":{"parallelism":{"lowerBound":1,"upperBound":2}}}"#
+                }
+                r if r.ends_with("/checkpoints/config") => {
+                    r#"{"interval":2000,"tolerable_failed_checkpoints":0}"#
+                }
+                r if r.ends_with("/checkpoints") => r#"{"history":[],"counts":{"in_progress":0}}"#,
+                r if r.ends_with("/jobmanager/config") => "[]",
+                "GET /config" => r#"{"features":{"web-cancel":true,"web-rescale":true}}"#,
+                _ => {
+                    r#"{"name":"orders","state":"RUNNING","start-time":7,"job-type":"STREAMING",
+                        "vertices":[{"id":"a1","name":"Source","parallelism":2,
+                        "maxParallelism":128,"status":"RUNNING"}]}"#
+                }
+            };
+            Some((200, body.into()))
+        });
+        let mut desk = Desk::new(actions);
+        desk.open(facts().target);
+        let now = Instant::now();
+        let later = now + Duration::from_secs(1);
+        for key in [KeyCode::Down, KeyCode::Down, KeyCode::Enter] {
+            desk.handle_key(key.into(), now);
+        }
+        wait(&mut desk, |d| matches!(stage(d), Stage::Editing { .. }));
+        for key in [KeyCode::Char('3'), KeyCode::Enter] {
+            desk.handle_key(key.into(), now);
+        }
+        desk.dialog.as_mut().unwrap().drawn(true, now);
+        for ch in "3f9a1c".chars() {
+            desk.handle_key(KeyCode::Char(ch).into(), later);
+        }
+        desk.handle_key(KeyCode::Enter.into(), later);
+        wait(&mut desk, |d| {
+            d.reports.first().is_some_and(|_| is_unknown(d))
+        });
+
+        let text = desk.farewell();
+        assert!(text.contains("rescale (#1 Source, now 2, new 3)"), "{text}");
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.iter().filter(|r| r.starts_with("PUT")).count(), 1);
+    }
+
+    #[test]
+    fn a_rescale_that_waits_or_is_unknown_can_be_taken_back() {
+        let (mut desk, _) = desk(|| None);
+        let rescale = |progress| Report {
+            action: Action::Rescale,
+            ..report("rescale-1", progress)
+        };
+        let offers = |desk: &mut Desk, progress| {
+            desk.reports = vec![rescale(progress)];
+            desk.open(facts().target);
+            desk.dialog.as_ref().unwrap().choices().to_vec()
+        };
+        let running = offers(&mut desk, Progress::Running);
+        assert_eq!(running, [Action::Cancel]);
+        for open in [
+            Progress::Waiting(String::new()),
+            Progress::Unknown(String::new()),
+        ] {
+            assert_eq!(offers(&mut desk, open), Action::ALL);
+            assert!(desk.dialog.as_ref().unwrap().is_rescaling());
+            assert!(desk.holds_quit());
+            desk.is_quitting = false;
+        }
+        assert!(!desk.farewell().contains("trigger id"));
+        desk.reports[0].asked = "#1 Source, now 2, new 3".into();
+        desk.reports[0].progress = Progress::Waiting("#1 is at 2".into());
+        let text = desk.farewell();
+        let line = "rescale (#1 Source, now 2, new 3) not done yet: #1 is at 2";
+        assert!(
+            text.contains(line) && text.contains("may still run"),
+            "{text}"
+        );
+    }
+
     fn confirm_cancel(desk: &mut Desk) {
         let now = Instant::now();
         let later = now + Duration::from_secs(1);
-        for _ in 0..3 {
+        for _ in 0..4 {
             desk.handle_key(KeyCode::Down.into(), now);
         }
         assert_eq!(desk.dialog.as_ref().unwrap().action(), Action::Cancel);

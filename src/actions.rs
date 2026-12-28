@@ -9,8 +9,8 @@ use std::thread;
 use std::time::Duration;
 
 use rustls::crypto::aws_lc_rs;
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use ureq::tls::TlsConfig;
 
 use confirm::Confirmed;
@@ -19,18 +19,26 @@ use confirm::Confirmed;
 pub enum Action {
     Checkpoint,
     Savepoint,
+    Rescale,
     Stop,
     Cancel,
 }
 
 impl Action {
     /// In the order of the menu, the least harmful first.
-    pub const ALL: [Self; 4] = [Self::Checkpoint, Self::Savepoint, Self::Stop, Self::Cancel];
+    pub const ALL: [Self; 5] = [
+        Self::Checkpoint,
+        Self::Savepoint,
+        Self::Rescale,
+        Self::Stop,
+        Self::Cancel,
+    ];
 
     pub fn title(self) -> &'static str {
         match self {
             Self::Checkpoint => "Trigger a checkpoint",
             Self::Savepoint => "Take a savepoint",
+            Self::Rescale => "Change the parallelism",
             Self::Stop => "Stop with savepoint",
             Self::Cancel => "Cancel without savepoint",
         }
@@ -41,8 +49,14 @@ impl Action {
             Self::Checkpoint => "checkpoint",
             Self::Savepoint => "savepoint",
             Self::Stop => "stop with savepoint",
+            Self::Rescale => "rescale",
             Self::Cancel => "cancel",
         }
+    }
+
+    /// Whether Flink takes an id with the request, by which it can be asked about.
+    pub fn has_id(self) -> bool {
+        !matches!(self, Self::Rescale | Self::Cancel)
     }
 }
 
@@ -76,6 +90,54 @@ pub struct Facts {
     pub allows_stop: Result<bool, String>,
     /// Whether canceling leaves the checkpoints in place. `None` when it is unknown.
     pub keeps_checkpoints: Option<bool>,
+    /// Read for a rescale only. `Ok(None)` where the cluster cannot do that.
+    pub vertices: Result<Option<Vec<Vertex>>, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Vertex {
+    pub id: String,
+    pub name: String,
+    pub parallelism: i64,
+    pub max_parallelism: i64,
+    pub bounds: Bounds,
+}
+
+/// Between which Flink picks the parallelism, by the slots there are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Bounds {
+    pub lower_bound: i64,
+    pub upper_bound: i64,
+}
+
+/// The new upper bound of a vertex.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wanted {
+    pub id: String,
+    pub parallelism: i64,
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Requirement {
+    parallelism: Bounds,
+}
+
+/// By vertex id. Flink takes them only for all vertices at once.
+type Requirements = BTreeMap<String, Requirement>;
+
+fn requirements(facts: &Facts, wanted: &[Wanted]) -> Requirements {
+    let vertices = facts.vertices.iter().flatten().flatten();
+    let of_vertex = |vertex: &Vertex| {
+        let mut bounds = vertex.bounds;
+        if let Some(wanted) = wanted.iter().find(|w| w.id == vertex.id) {
+            bounds.upper_bound = wanted.parallelism;
+            bounds.lower_bound = bounds.lower_bound.min(wanted.parallelism);
+        }
+        let parallelism = bounds;
+        (vertex.id.clone(), Requirement { parallelism })
+    };
+    vertices.map(of_vertex).collect()
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -112,14 +174,15 @@ impl Facts {
             } else {
                 facts.keeps_checkpoints = None;
             }
+            let has_checkpoint_shown = matches!(action, Action::Cancel | Action::Rescale);
             if let Ok(snapshots) = &mut facts.snapshots {
-                if action == Action::Cancel {
+                if has_checkpoint_shown {
                     snapshots.restored_from = snapshots.restored_from.take().map(|_| String::new());
                 }
                 let latest = snapshots.latest_checkpoint.take();
                 snapshots.latest_checkpoint =
                     latest
-                        .filter(|_| action == Action::Cancel)
+                        .filter(|_| has_checkpoint_shown)
                         .map(|latest| Checkpoint {
                             path: latest.path.map(|_| String::new()),
                             ..Checkpoint::default()
@@ -150,6 +213,7 @@ impl Facts {
         let taken = match action {
             Action::Checkpoint => "checkpoint",
             Action::Savepoint | Action::Stop => "savepoint",
+            Action::Rescale => return self.refusal_to_rescale(),
             Action::Cancel => {
                 let is_over = matches!(
                     self.state.as_str(),
@@ -168,7 +232,7 @@ impl Facts {
             ));
         }
         match (action, &self.savepoint_dir) {
-            (Action::Cancel, _) => None,
+            (Action::Cancel | Action::Rescale, _) => None,
             (Action::Checkpoint, _) => self
                 .tolerable_failures
                 .is_none()
@@ -186,6 +250,37 @@ impl Facts {
     }
 }
 
+impl Facts {
+    fn refusal_to_rescale(&self) -> Option<String> {
+        if self.job_type != "STREAMING" {
+            return Some("Only a streaming job is rescaled.".into());
+        }
+        if self.state != "RUNNING" {
+            return Some(format!(
+                "The job is {}. Only a RUNNING job is rescaled.",
+                self.state
+            ));
+        }
+        match &self.vertices {
+            Err(error) => {
+                return Some(format!("Could not read what the job may use. {error}"));
+            }
+            Ok(None) => {
+                return Some(
+                    "The cluster does not offer it. It needs the Adaptive Scheduler, and \
+                     web.rescale.enable not set to false."
+                        .into(),
+                );
+            }
+            Ok(Some(_)) => {}
+        }
+        // Flink 2.0 and 2.3 rescale such a job all the same, without its state.
+        self.tolerable_failures.is_none().then(|| {
+            "Checkpoints are off for this job, so it would start again without its state.".into()
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Progress {
     Sending,
@@ -198,6 +293,9 @@ pub enum Progress {
         location: String,
         job_state: String,
     },
+    /// Flink took the new parallelism, but the job does not have it yet. That can last until
+    /// there are more slots.
+    Waiting(String),
     Succeeded(String),
     Failed {
         cause: String,
@@ -230,6 +328,26 @@ struct JobAnswer {
     now: Option<i64>,
 }
 
+/// Apart from `JobAnswer`, so that no other action depends on it.
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct RunningJobAnswer {
+    name: String,
+    state: String,
+    start_time: i64,
+    vertices: Vec<VertexAnswer>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VertexAnswer {
+    id: String,
+    name: String,
+    parallelism: i64,
+    max_parallelism: i64,
+    status: String,
+}
+
 #[derive(Deserialize)]
 struct CheckpointConfigAnswer {
     interval: i64,
@@ -252,6 +370,8 @@ struct WebAnswer {
 #[serde(rename_all = "kebab-case")]
 struct Features {
     web_cancel: bool,
+    #[serde(default)]
+    web_rescale: bool,
 }
 
 #[derive(Deserialize)]
@@ -362,7 +482,7 @@ impl Actions {
         }
     }
 
-    pub fn facts(&self, jid: &str) -> Result<Facts, String> {
+    pub fn facts(&self, jid: &str, action: Action) -> Result<Facts, String> {
         if jid.is_empty() || !jid.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(format!("{jid:?} is not a job id"));
         }
@@ -386,6 +506,13 @@ impl Actions {
         let options = self
             .read::<Vec<OptionAnswer>>("/jobmanager/config")
             .map(|options| options.into_iter().map(|o| (o.key, o.value)).collect());
+        let features = self.read::<WebAnswer>("/config").map(|web| web.features);
+        let vertices = match &features {
+            _ if action != Action::Rescale => Ok(None),
+            Ok(features) if features.web_rescale => self.vertices(jid).map(Some),
+            Ok(_) => Ok(None),
+            Err(error) => Err(error.clone()),
+        };
         Ok(Facts {
             target: Target {
                 jid: jid.to_owned(),
@@ -398,11 +525,32 @@ impl Actions {
             tolerable_failures,
             savepoint_dir: options.as_ref().map(savepoint_dir).map_err(String::clone),
             snapshots,
-            allows_stop: self
-                .read::<WebAnswer>("/config")
-                .map(|web| web.features.web_cancel),
+            allows_stop: features.map(|features| features.web_cancel),
             keeps_checkpoints,
+            vertices,
         })
+    }
+
+    fn vertices(&self, jid: &str) -> Result<Vec<Vertex>, String> {
+        let job: RunningJobAnswer = self.read(&format!("/jobs/{jid}"))?;
+        let mut bounds = self.requirements(jid)?;
+        let vertices = job.vertices.into_iter().map(|vertex| {
+            Some(Vertex {
+                bounds: bounds.remove(&vertex.id)?.parallelism,
+                id: vertex.id,
+                name: vertex.name,
+                parallelism: vertex.parallelism,
+                max_parallelism: vertex.max_parallelism,
+            })
+        });
+        let vertices = vertices.collect::<Option<Vec<_>>>();
+        vertices
+            .filter(|vertices| bounds.is_empty() && !vertices.is_empty())
+            .ok_or_else(|| "Flink does not name the same vertices twice".into())
+    }
+
+    fn requirements(&self, jid: &str) -> Result<Requirements, String> {
+        self.read(&format!("/jobs/{jid}/resource-requirements"))
     }
 
     fn snapshots(&self, jid: &str, now: Option<i64>) -> Result<Snapshots, String> {
@@ -453,6 +601,10 @@ impl Actions {
                 None if confirmed.action() == Action::Cancel => {
                     self.canceled(confirmed.target(), accepted && attempt < 10)
                 }
+                None if confirmed.action() == Action::Rescale => {
+                    // Flink took 60 s to settle for fewer slots than asked for.
+                    self.rescaled(confirmed, accepted, attempt < 16)
+                }
                 None => self.ask(confirmed, accepted),
             };
             if let Progress::Saved { location, .. } = &progress {
@@ -477,6 +629,63 @@ impl Actions {
             Ok((404, _)) => Progress::Unknown("Flink does not know this request".into()),
             Ok((status, _)) => Progress::Unknown(format!("Flink answered {status}")),
             Err(error) => Progress::Unknown(error),
+        }
+    }
+
+    /// A rescale has no id to ask about, only what the job may use and what it does.
+    fn rescaled(&self, confirmed: &Confirmed, accepted: bool, is_recent: bool) -> Progress {
+        let target = confirmed.target();
+        let job = match self.read::<RunningJobAnswer>(&format!("/jobs/{}", target.jid)) {
+            Ok(job) if job.name == target.name && job.start_time == target.start_time => job,
+            Ok(_) => return Progress::Unknown("the job, as it was, is no longer seen".into()),
+            Err(error) => return Progress::Unknown(error),
+        };
+        let ended = |cause: &str| Progress::Failed {
+            cause: cause.into(),
+            job_state: job.state.clone(),
+        };
+        if matches!(job.state.as_str(), "FINISHED" | "FAILED" | "CANCELED") {
+            return ended("the job ended before it had the new parallelism");
+        }
+        // Someone may have changed other vertices since, which leaves this request in force.
+        let still_asked = |now: &Requirements| {
+            confirmed.wanted().iter().all(|wanted| {
+                let now = now.get(&wanted.id);
+                now.is_some_and(|now| now.parallelism.upper_bound == wanted.parallelism)
+            })
+        };
+        match self.requirements(&target.jid) {
+            Err(error) => return Progress::Unknown(error),
+            Ok(now) if still_asked(&now) => {}
+            Ok(_) if accepted => return ended("another parallelism was asked for since"),
+            Ok(_) => return Progress::Unknown("Flink has not taken it so far".into()),
+        }
+        let why_not_yet = confirmed.wanted().iter().find_map(|wanted| {
+            let at = job.vertices.iter().position(|v| v.id == wanted.id);
+            let Some(at) = at else {
+                return Some("Flink does not name the vertex any more".into());
+            };
+            let (vertex, number) = (&job.vertices[at], at + 1);
+            if vertex.parallelism != wanted.parallelism {
+                return Some(format!(
+                    "#{number} is at {}, not {}. It may lack slots, or wait for the next \
+                     checkpoint",
+                    vertex.parallelism, wanted.parallelism
+                ));
+            }
+            // A bounded source ends before its job does.
+            let is_fine = matches!(vertex.status.as_str(), "RUNNING" | "FINISHED");
+            (!is_fine).then(|| format!("#{number} is {}", vertex.status))
+        });
+        let why_not_yet = why_not_yet
+            .or_else(|| (job.state != "RUNNING").then(|| format!("the job is {}", job.state)));
+        match why_not_yet {
+            None if confirmed.changes_nothing_now() => {
+                Progress::Succeeded("nothing had to change for now".into())
+            }
+            None => Progress::Succeeded("the job runs with it".into()),
+            Some(_) if is_recent => Progress::Running,
+            Some(why) => Progress::Waiting(why),
         }
     }
 
@@ -519,8 +728,12 @@ impl Actions {
 
     fn send(&self, confirmed: &Confirmed) -> Progress {
         let trigger_id = confirmed.trigger_id();
-        let is_cancel = confirmed.action() == Action::Cancel;
-        let (path, body) = match confirmed.action() {
+        let action = confirmed.action();
+        let (path, body) = match action {
+            Action::Rescale => (
+                format!("/jobs/{}/resource-requirements", confirmed.target().jid),
+                serde_json::json!(confirmed.requirements()),
+            ),
             Action::Cancel => (
                 format!("/jobs/{}?mode=cancel", confirmed.target().jid),
                 serde_json::Value::Null,
@@ -550,17 +763,18 @@ impl Actions {
             ),
         };
         let url = format!("{}{path}", self.base_url);
-        let sent = if is_cancel {
-            self.agent.patch(url).send_empty()
-        } else {
-            self.agent.post(url).send_json(body)
+        let sent = match action {
+            Action::Cancel => self.agent.patch(url).send_empty(),
+            Action::Rescale => self.agent.put(url).send_json(body),
+            _ => self.agent.post(url).send_json(body),
         };
         let answer = sent.and_then(|mut response| {
             let status = response.status().as_u16();
             Ok((status, response.body_mut().read_to_string()?))
         });
         match answer {
-            Ok((202, _)) if is_cancel => Progress::Running,
+            Ok((202, _)) if action == Action::Cancel => Progress::Running,
+            Ok((200, _)) if action == Action::Rescale => Progress::Running,
             Ok((202, body)) => match serde_json::from_str::<Accepted>(&body) {
                 Ok(accepted) if accepted.request_id == trigger_id => Progress::Running,
                 _ => Progress::Unknown("the answer does not name this request".into()),
@@ -612,7 +826,7 @@ impl Actions {
                     Action::Checkpoint => {
                         operation.checkpoint_id.map(|id| format!("checkpoint {id}"))
                     }
-                    Action::Cancel => None,
+                    Action::Cancel | Action::Rescale => None,
                     Action::Savepoint | Action::Stop => {
                         operation.location.filter(|location| !location.is_empty())
                     }
@@ -668,7 +882,7 @@ fn status_path(action: Action, jid: &str, trigger_id: &str) -> String {
     match action {
         Action::Checkpoint => format!("/jobs/{jid}/checkpoints/{trigger_id}"),
         Action::Savepoint | Action::Stop => format!("/jobs/{jid}/savepoints/{trigger_id}"),
-        Action::Cancel => format!("/jobs/{jid}"),
+        Action::Cancel | Action::Rescale => format!("/jobs/{jid}"),
     }
 }
 
@@ -810,6 +1024,7 @@ pub(crate) mod tests {
             }),
             allows_stop: Ok(true),
             keeps_checkpoints: Some(false),
+            vertices: Ok(None),
         }
     }
 
@@ -1045,7 +1260,7 @@ pub(crate) mod tests {
                             "latest_ack_timestamp":100,"external_path":"s3://cp/chk-41"}}}"#
                         .into(),
                 )),
-                "GET /config" => Some((200, r#"{"features":{"web-cancel":false}}"#.into())),
+                "GET /config" => Some((200, r#"{"features":{"web-cancel":false,"web-rescale":false}}"#.into())),
                 r if r.ends_with("/jobmanager/config") => Some((
                     200,
                     r#"[{"key":"kubernetes.cluster-id","value":"prod"},
@@ -1055,7 +1270,7 @@ pub(crate) mod tests {
                 _ => None,
             }
             });
-            actions.facts(JID)
+            actions.facts(JID, Action::Stop)
         };
 
         let known = read(
@@ -1094,7 +1309,7 @@ pub(crate) mod tests {
                     r#"{"name":"orders","state":"RUNNING","start-time":7,"job-type":"STREAMING"}"#;
                 Some((200, job.into()))
             });
-            actions.facts(JID)
+            actions.facts(JID, Action::Stop)
         };
         let off = |facts: Result<Facts, String>| facts.unwrap().tolerable_failures.is_none();
 
@@ -1134,7 +1349,7 @@ pub(crate) mod tests {
                 (404, "{}".into())
             })
         });
-        let none = actions.facts(JID).unwrap().snapshots;
+        let none = actions.facts(JID, Action::Stop).unwrap().snapshots;
         assert_eq!(none, Ok(Snapshots::default()), "a job without checkpoints");
         assert!(read(500, "{}").is_err());
         assert!(read(200, r#"{"interval":2000}"#).is_err());
@@ -1168,8 +1383,8 @@ pub(crate) mod tests {
     #[test]
     fn asks_nothing_for_an_id_that_would_change_the_path() {
         let (actions, requests) = serve(|_| None);
-        assert!(actions.facts("../jobs/x").is_err());
-        assert!(actions.facts("").is_err());
+        assert!(actions.facts("../jobs/x", Action::Stop).is_err());
+        assert!(actions.facts("", Action::Stop).is_err());
         assert!(requests.lock().unwrap().is_empty());
     }
 
@@ -1438,6 +1653,324 @@ pub(crate) mod tests {
         let (actions, _) = serve(|_| None);
         let gone = actions.canceled(&facts().target, true);
         assert!(matches!(gone, Progress::Unknown(_)));
+    }
+
+    /// A source at 2 of up to 2, and a sink that shall stay at 1.
+    pub fn rescalable() -> Facts {
+        let vertex = |id: &str, name: &str, parallelism, lower_bound, max_parallelism| Vertex {
+            id: id.into(),
+            name: name.into(),
+            parallelism,
+            max_parallelism,
+            bounds: Bounds {
+                lower_bound,
+                upper_bound: parallelism,
+            },
+        };
+        Facts {
+            vertices: Ok(Some(vec![
+                vertex("a1", "Source", 2, 2, 128),
+                vertex("b2", "Sink", 1, 1, 1),
+            ])),
+            ..facts()
+        }
+    }
+
+    #[test]
+    fn offers_a_rescale_only_where_it_keeps_the_state() {
+        let refusal = |change: fn(&mut Facts)| {
+            let mut facts = rescalable();
+            change(&mut facts);
+            facts.refusal(Action::Rescale)
+        };
+        assert_eq!(refusal(|_| {}), None);
+        assert_eq!(refusal(|f| f.savepoint_dir = Ok(None)), None);
+        for change in [
+            (|f| f.state = "RESTARTING".into()) as fn(&mut Facts),
+            |f| f.job_type = "BATCH".into(),
+            |f| f.tolerable_failures = None,
+            |f| f.vertices = Ok(None),
+            |f| f.vertices = Err("503".into()),
+        ] {
+            assert!(refusal(change).is_some());
+        }
+    }
+
+    #[test]
+    fn reads_what_each_vertex_may_use() {
+        let read_for = |action, features: &'static str, requirements: Option<&'static str>| {
+            let (actions, _) = serve(move |request| {
+                let body = match request {
+                    r if r.ends_with(JID) => {
+                        r#"{"name":"orders","state":"RUNNING","start-time":7,
+                            "job-type":"STREAMING","vertices":[
+                            {"id":"a1","name":"Source","parallelism":2,"maxParallelism":128,
+                             "status":"RUNNING"},
+                            {"id":"b2","name":"Sink","parallelism":1,"maxParallelism":1,
+                             "status":"RUNNING"}]}"#
+                    }
+                    "GET /config" => features,
+                    r if r.ends_with("/resource-requirements") => requirements?,
+                    r if r.ends_with("/checkpoints/config") => {
+                        r#"{"interval":2000,"tolerable_failed_checkpoints":0}"#
+                    }
+                    _ => return Some((503, "{}".into())),
+                };
+                Some((200, body.into()))
+            });
+            actions.facts(JID, action).unwrap().vertices
+        };
+        let read = |features, requirements| read_for(Action::Rescale, features, requirements);
+        const ON: &str = r#"{"features":{"web-cancel":true,"web-rescale":true}}"#;
+        const OFF: &str = r#"{"features":{"web-cancel":true,"web-rescale":false}}"#;
+        const BOTH: &str = r#"{"a1":{"parallelism":{"lowerBound":2,"upperBound":2}},
+            "b2":{"parallelism":{"lowerBound":1,"upperBound":1}}}"#;
+        assert_eq!(read(ON, Some(BOTH)), rescalable().vertices);
+        assert_eq!(read(OFF, None), Ok(None), "it is not even asked for");
+        let for_cancel = read_for(Action::Cancel, ON, None);
+        assert_eq!(for_cancel, Ok(None), "a cancel does not wait for it");
+        assert!(read("{}", Some(BOTH)).is_err());
+        for other in [
+            None,
+            Some("{}"),
+            Some(r#"{"a1":{"parallelism":{"lowerBound":2,"upperBound":2}}}"#),
+            Some(
+                r#"{"a1":{"parallelism":{"lowerBound":2,"upperBound":2}},
+                "b2":{"parallelism":{"lowerBound":1,"upperBound":1}},
+                "c3":{"parallelism":{"lowerBound":1,"upperBound":1}}}"#,
+            ),
+        ] {
+            assert!(read(ON, other).is_err(), "{other:?}");
+        }
+        let (actions, _) = serve(|request| {
+            let body = match request.ends_with("/resource-requirements") {
+                true => "{}",
+                false => r#"{"name":"orders","state":"RUNNING","start-time":7,"vertices":[]}"#,
+            };
+            Some((200, body.into()))
+        });
+        assert!(actions.vertices(JID).is_err(), "nothing to choose from");
+    }
+
+    #[test]
+    fn a_changed_parallelism_asks_again() {
+        let shown = rescalable();
+        let mut changed = shown.clone();
+        changed.vertices.as_mut().unwrap().as_mut().unwrap()[0].parallelism = 1;
+        assert!(!changed.is_as_shown(&shown, Action::Rescale));
+        let mut newer = shown.clone();
+        let latest = |id| {
+            Some(Checkpoint {
+                id,
+                ..Checkpoint::default()
+            })
+        };
+        newer.snapshots.as_mut().unwrap().latest_checkpoint = latest(2);
+        assert!(
+            !newer.is_as_shown(&shown, Action::Rescale),
+            "there was none"
+        );
+        let mut older = newer.clone();
+        older.snapshots.as_mut().unwrap().latest_checkpoint = latest(1);
+        assert!(newer.is_as_shown(&older, Action::Rescale));
+    }
+
+    /// Asks for 3 sources. Each time it is asked about, the job has the next of `jobs`:
+    /// its state, the parallelism of the source, and the state of that.
+    fn rescale(
+        status: Option<u16>,
+        bounds: &'static str,
+        jobs: impl Into<Vec<(&'static str, i64, &'static str)>>,
+        most: usize,
+    ) -> (Vec<Progress>, Requests) {
+        let (count, jobs) = (Mutex::new(0), jobs.into());
+        let (actions, requests) = serve(move |request| {
+            if !request.starts_with("GET") {
+                return status.map(|status| (status, "{}".into()));
+            }
+            if request.ends_with("/resource-requirements") {
+                if bounds.is_empty() {
+                    return None;
+                }
+                let source = format!(r#"{{"a1":{{"parallelism":{bounds}}},"#);
+                let sink = r#""b2":{"parallelism":{"lowerBound":1,"upperBound":1}}}"#;
+                return Some((200, source + sink));
+            }
+            let mut count = count.lock().unwrap();
+            let (state, parallelism, status) = jobs[(*count).min(jobs.len() - 1)];
+            *count += 1;
+            let body = format!(
+                r#"{{"name":"orders","state":"{state}","start-time":7,"job-type":"STREAMING",
+                    "vertices":[{{"id":"a1","name":"Source","parallelism":{parallelism},
+                    "maxParallelism":128,"status":"{status}"}}]}}"#
+            );
+            Some((200, body))
+        });
+        let wanted = vec![Wanted {
+            id: "a1".into(),
+            parallelism: 3,
+        }];
+        let seen = Mutex::new(Vec::new());
+        actions.run(
+            &Confirmed::rescale_for_test(rescalable(), wanted),
+            |progress| {
+                let mut seen = seen.lock().unwrap();
+                seen.push(progress);
+                seen.len() < most
+            },
+        );
+        (seen.into_inner().unwrap(), requests)
+    }
+
+    const TAKEN: &str = r#"{"lowerBound":2,"upperBound":3}"#;
+    const OLD: &str = r#"{"lowerBound":2,"upperBound":2}"#;
+
+    #[test]
+    fn a_rescale_has_succeeded_only_once_the_job_runs_with_the_new_parallelism() {
+        let jobs = &[
+            ("RUNNING", 2, "RUNNING"),
+            ("RESTARTING", 3, "RUNNING"),
+            ("RUNNING", 3, "DEPLOYING"),
+            ("RUNNING", 3, "RUNNING"),
+        ];
+        let (seen, requests) = rescale(Some(200), TAKEN, jobs, 9);
+        assert_eq!(seen.len(), 5);
+        assert!(seen[..4].iter().all(|p| *p == Progress::Running));
+        assert_eq!(seen[4], Progress::Succeeded("the job runs with it".into()));
+
+        let requests = requests.lock().unwrap();
+        let changes: Vec<_> = requests.iter().filter(|r| !r.starts_with("GET")).collect();
+        assert_eq!(changes.len(), 1);
+        let body = changes[0]
+            .strip_prefix(&format!("PUT /jobs/{JID}/resource-requirements "))
+            .unwrap();
+        let expected = serde_json::json!({
+            "a1": {"parallelism": {"lowerBound": 2, "upperBound": 3}},
+            "b2": {"parallelism": {"lowerBound": 1, "upperBound": 1}},
+        });
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(body).unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn a_rescale_that_lacks_slots_waits_and_does_not_succeed() {
+        let (seen, _) = rescale(Some(200), TAKEN, [("RUNNING", 2, "RUNNING")], 18);
+        assert!(seen[..17].iter().all(|p| *p == Progress::Running));
+        let Progress::Waiting(why) = &seen[17] else {
+            panic!("{:?}", seen[17]);
+        };
+        assert!(why.contains("#1 is at 2, not 3"), "{why}");
+        assert!(!seen[17].is_final());
+        for (job, expected) in [
+            (("RUNNING", 3, "INITIALIZING"), "#1 is INITIALIZING"),
+            (("RESTARTING", 3, "RUNNING"), "the job is RESTARTING"),
+        ] {
+            let (seen, _) = rescale(Some(200), TAKEN, vec![job], 18);
+            assert_eq!(seen[17], Progress::Waiting(expected.into()));
+        }
+    }
+
+    #[test]
+    fn says_what_else_became_of_a_rescale() {
+        let runs: &[_] = &[("RUNNING", 2, "RUNNING")];
+        // Someone else asked for another one after it.
+        let (seen, _) = rescale(Some(200), OLD, runs, 9);
+        assert!(matches!(&seen[1], Progress::Failed { .. }));
+        for state in ["FAILED", "FINISHED", "CANCELED"] {
+            let (seen, _) = rescale(Some(200), TAKEN, vec![(state, 3, state)], 9);
+            assert!(matches!(&seen[1], Progress::Failed { .. }), "{state}");
+        }
+        // Someone else changed only the sink, or the least of the source.
+        const STILL_ASKED: &str = r#"{"lowerBound":1,"upperBound":3}"#;
+        let (seen, _) = rescale(Some(200), STILL_ASKED, runs, 3);
+        assert_eq!(seen[2], Progress::Running);
+        // A bounded source is done, and the job goes on.
+        let (seen, _) = rescale(Some(200), TAKEN, [("RUNNING", 3, "FINISHED")], 9);
+        assert!(matches!(seen[1], Progress::Succeeded(_)));
+        // Flink holds back what the job may use.
+        let (seen, _) = rescale(Some(200), "", [("RUNNING", 3, "RUNNING")], 3);
+        assert!(matches!(seen[1], Progress::Unknown(_)));
+        let (seen, _) = rescale(Some(409), OLD, runs, 9);
+        assert!(matches!(&seen[..], [Progress::Rejected { .. }]));
+
+        // Without an answer, what Flink holds tells whether it came through.
+        let (seen, requests) = rescale(None, OLD, runs, 4);
+        assert!(seen.iter().all(|p| matches!(p, Progress::Unknown(_))));
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.iter().filter(|r| r.starts_with("PUT")).count(), 1);
+        let (seen, _) = rescale(None, TAKEN, [("RUNNING", 3, "RUNNING")], 9);
+        assert!(matches!(seen[0], Progress::Unknown(_)));
+        assert!(matches!(seen[1], Progress::Succeeded(_)));
+    }
+
+    #[test]
+    fn the_body_of_a_rescale_lowers_the_least_with_the_most_and_leaves_the_rest() {
+        let wanted = [Wanted {
+            id: "a1".into(),
+            parallelism: 1,
+        }];
+        let body = serde_json::json!(requirements(&rescalable(), &wanted));
+        let expected = serde_json::json!({
+            "a1": {"parallelism": {"lowerBound": 1, "upperBound": 1}},
+            "b2": {"parallelism": {"lowerBound": 1, "upperBound": 1}},
+        });
+        assert_eq!(body, expected);
+
+        let mut lacked = rescalable();
+        lacked.vertices.as_mut().unwrap().as_mut().unwrap()[0]
+            .bounds
+            .upper_bound = 9;
+        let two = vec![Wanted {
+            id: "a1".into(),
+            parallelism: 2,
+        }];
+        let confirmed = Confirmed::rescale_for_test(lacked, two);
+        assert!(confirmed.changes_nothing_now());
+        assert_eq!(confirmed.what_changes(), "#1 Source, now 2, new 2");
+        let confirmed = Confirmed::rescale_for_test(rescalable(), wanted.to_vec());
+        assert!(!confirmed.changes_nothing_now());
+    }
+
+    #[test]
+    fn a_rescale_is_judged_only_by_the_very_job_and_all_its_vertices() {
+        let wanted = |id: &str, parallelism| Wanted {
+            id: id.into(),
+            parallelism,
+        };
+        let judge = |job: Option<&'static str>| {
+            let (actions, _) = serve(move |request| {
+                if request.ends_with("/resource-requirements") {
+                    let body = r#"{"a1":{"parallelism":{"lowerBound":1,"upperBound":1}},
+                        "b2":{"parallelism":{"lowerBound":1,"upperBound":1}}}"#;
+                    return Some((200, body.into()));
+                }
+                job.map(|job| (200, job.into()))
+            });
+            let both = vec![wanted("a1", 1), wanted("b2", 1)];
+            let confirmed = Confirmed::rescale_for_test(rescalable(), both);
+            actions.rescaled(&confirmed, true, true)
+        };
+        macro_rules! job {
+            ($name:literal, $start:literal, $source:literal, $sink:literal) => {
+                Some(concat!(
+                    r#"{"name":""#, $name, r#"","start-time":"#, $start,
+                    r#","state":"RUNNING","vertices":[{"id":"a1","name":"Source","parallelism":"#,
+                    $source,
+                    r#","maxParallelism":9,"status":"RUNNING"},{"id":"b2","name":"Sink","parallelism":"#,
+                    $sink,
+                    r#","maxParallelism":9,"status":"RUNNING"}]}"#
+                ))
+            };
+        }
+        let lowered = judge(job!("orders", 7, 1, 1));
+        assert!(matches!(lowered, Progress::Succeeded(_)), "{lowered:?}");
+        assert_eq!(judge(job!("orders", 7, 1, 2)), Progress::Running);
+        assert_eq!(judge(job!("orders", 7, 2, 1)), Progress::Running);
+        for other in [job!("payments", 7, 1, 1), job!("orders", 8, 1, 1), None] {
+            assert!(matches!(judge(other), Progress::Unknown(_)));
+        }
     }
 
     /// Stops a job. Each answer about the request comes from `asked`, and about the job from
