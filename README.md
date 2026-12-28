@@ -84,15 +84,16 @@ cluster.
 
 ### Actions
 
-flinktop can trigger a checkpoint. This is off unless you ask for it, together with the
-address:
+flinktop can trigger a checkpoint and take a savepoint. This is off unless you ask for it,
+together with the address:
 
 ```bash
 flinktop --url http://jobmanager:8081 --allow-actions
 ```
 
-The header line then says `ACTIONS ON`. Open a job and press `x`. flinktop shows the
-cluster, the job and what can happen, and sends the request once you have typed `yes`.
+The header line then says `ACTIONS ON`. Open a job, press `x` and choose with `j` and `k`.
+flinktop shows the cluster, the job and what can happen, and sends the request once you have
+typed `yes`.
 
 - It never repeats a request by itself. If the answer gets lost, it says `unknown` and keeps asking
   Flink for the outcome, by an id chosen before sending. Until that is known, `x` offers to
@@ -104,6 +105,12 @@ cluster, the job and what can happen, and sends the request once you have typed 
 
 A checkpoint costs the job I/O, and if it fails, a job that tolerates no failed checkpoint
 restarts. The question says so for such a job.
+
+A savepoint goes to the directory the cluster is configured with, by
+`execution.checkpointing.savepoint-dir` or the older `state.savepoints.dir`, in the canonical
+format. Without either, flinktop refuses to take one. Flink never deletes a savepoint by
+itself. If one fails, the job may restart or fail: Flink 2.0 and 2.1 restart a job whose state
+they cannot write in that format, such as Flink's own example `StateMachineExample`.
 
 ### Keys
 

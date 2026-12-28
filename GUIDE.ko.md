@@ -215,4 +215,4 @@ flinktop에서도 log를 보려면 Flink의 log4j가 log 디렉터리의 파일�
 
 flinktop은 Web Dashboard의 읽기 전용 화면 중 두 가지를 뺀 나머지를 다룹니다. job 전체의 timeline은 vertex별
 timeline으로 나누어 보여 주고, HTML 페이지인 profiler 결과 파일은 볼 수 없습니다. 클러스터를 바꾸는 작업은
-아직 [체크포인트 실행](README.ko.md#작업)만 할 수 있고, job 취소나 savepoint는 할 수 없습니다. 다음 계획은 [로드맵](ROADMAP.md)에 있습니다.
+아직 [체크포인트 실행과 savepoint 생성](README.ko.md#작업)만 할 수 있고, job 중지나 취소는 할 수 없습니다. 다음 계획은 [로드맵](ROADMAP.md)에 있습니다.

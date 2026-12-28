@@ -1,6 +1,6 @@
 # 쓰기 기능 설계
 
-상태: 다섯 단계 모두 승인. 1단계를 구현했습니다. 2단계부터는 단계마다 따로 승인받아 진행합니다.
+상태: 다섯 단계 모두 승인. 2단계까지 구현했습니다. 3단계부터는 단계마다 따로 승인받아 진행합니다.
 
 flinktop에 클러스터를 바꾸는 기능을 넣되, 켜지 않은 사용자에게는 지금과 똑같은 읽기 전용 도구로 남깁니다.
 한 번에 넣지 않고 위험이 낮은 것부터 한 단계씩, 단계마다 따로 승인받아 진행하기를 제안합니다.
@@ -21,8 +21,8 @@ jar 업로드와 실행, jar 삭제, 클러스터 종료, savepoint 삭제, `dra
 
 ## 측정한 사실
 
-2026-12-26에 Flink 2.0과 2.3 임시 클러스터에서 `StateMachineExample`로 확인했습니다. 기본 scheduler가 기준이고,
-Adaptive Scheduler는 2.3에서만 봤습니다.
+2026-12-26과 28일에 Flink 2.0과 2.3 임시 클러스터에서 주로 `StateMachineExample`로 확인했습니다. 2.1에서 본 것은
+표에 적었습니다. 기본 scheduler가 기준이고, Adaptive Scheduler는 2.3에서만 봤습니다.
 
 | 해 본 것 | 결과 | 설계에 주는 의미 |
 |---|---|---|
@@ -37,6 +37,10 @@ Adaptive Scheduler는 2.3에서만 봤습니다.
 | cancel 뒤 상태 조회 | 약 3초 동안 계속 `RUNNING` | 그동안 다시 누르게 유도하면 안 됨 |
 | `web.cancel.enable: false`에서 cancel 요청 | `202`를 받고 실제로 취소됨 | Flink는 이 설정을 API에서 막지 않으므로 flinktop이 지켜야 함 |
 | savepoint 경로 설정이 없음 | `400` | 요청하기 전에 알려 줄 수 있음 |
+| 2.0과 2.1에서 `StateMachineExample`의 savepoint를 두 형식으로 생성 | `CANONICAL`은 state backend와 상관없이 실패하고 job이 재시작. `NATIVE`는 성공 | 형식에 따라 job이 재시작할 수 있음 |
+| `execution.checkpointing.savepoint-dir`와 `state.savepoints.dir`를 다르게 설정 | 2.0과 2.3 모두 앞의 것에 저장 | 앞의 것부터 읽음 |
+| 클러스터와 job에 경로를 다르게 설정 | 2.3에서 클러스터의 경로에 저장 | job 설정은 보지 않음 |
+| checkpoint가 꺼진 job의 savepoint | 2.0과 2.3에서 성공 | 제공하되, 실패하면 돌아갈 checkpoint가 없다고 경고 |
 | Adaptive가 아닌 job에 rescale 정보 조회 | `500` | `/config`의 `web-rescale`이 켜진 때만 조회 |
 | 일부 vertex만 담은 rescale | `400` | 모든 vertex를 함께 보내야 함 |
 
@@ -160,6 +164,16 @@ flinktop의 읽기 전용은 실수를 막을 뿐 권한 통제가 아닙니다.
   종료할 때 출력합니다. `SIGTERM`이나 터미널이 닫혀 끝나면 출력하지 못합니다.
 - 다시 보낸 뒤에도 먼저 보낸 요청의 조회는 계속합니다. 먼저 끝을 알아낸 쪽의 결과를 씁니다.
 - 종료 경고는 다른 키를 누르면 사라지고 처음부터 다시 묻습니다.
+- savepoint는 Flink의 기본값인 canonical 형식으로만 만듭니다. state backend를 바꿀 수 있는 형식이기 때문입니다.
+  2.0과 2.1에서 job이 재시작한 적이 있으므로, 실패하면 job이 재시작하거나 실패할 수 있다고 항상 경고합니다.
+- savepoint도 `RUNNING`인 streaming job에서만 제공합니다. 빈 경로 설정은 없는 것으로 봅니다.
+- 진행 중인 savepoint는 checkpoint 확인 창에서도 알립니다. Flink가 최근 checkpoint만 알려 주므로 오래 걸리는
+  savepoint는 목록에서 밀려나 보이지 않을 수 있습니다.
+- savepoint 경로에 든 사용자 이름과 비밀번호는 가리지 않습니다. 노드 화면의 설정에도 그대로 나옵니다.
+- 결과는 화면에 네 줄까지 나옵니다.
+- savepoint 요청에는 확인 창에 보여 준 경로를 담습니다. 경로를 읽지 못했거나 설정이 없으면 보내지 않습니다.
+  scheme이 없는 경로도 `file:`처럼 경고합니다.
+- 메뉴는 checkpoint가 선택된 채로 열립니다. `unknown`을 다시 보낼 때는 처음 보낸 동작만 나옵니다.
 - `--insecure`와 함께 쓰는 것을 막지 않고 SECURITY에서 경고합니다.
 - `--url`에 넣은 사용자 이름과 비밀번호는 화면에 보이지 않습니다.
 
@@ -199,13 +213,28 @@ flinktop의 읽기 전용은 실수를 막을 뿐 권한 통제가 아닙니다.
 | R16 | `tells_a_refusal_from_an_answer_that_proves_nothing`, `says_what_became_of_each_action`, `an_unknown_outcome_does_not_look_like_a_failure` |
 | R17 | `quitting_with_an_open_action_takes_two_requests_and_leaves_a_trace`, smoke의 종료 확인 |
 
+### 2단계 대응표
+
+안전장치는 1단계의 것을 그대로 쓰므로, savepoint에서 달라지는 것만 적습니다.
+
+| 요구사항 | 확인 |
+|---|---|
+| R7 | `asks_again_when_savepoints_go_elsewhere_after_the_answer` |
+| R8 | `offers_a_savepoint_only_where_it_can_be_put`, `finds_the_savepoint_directory_as_flink_does`, `unreadable_checkpoint_settings_are_not_taken_for_a_value` |
+| R9 | `the_menu_moves_between_actions_and_the_question_is_for_the_chosen_one` |
+| R11 | `the_savepoint_question_says_where_it_goes_and_what_can_go_wrong`, `the_question_tells_of_a_savepoint_that_is_already_being_taken` |
+| R12, R13 | `a_savepoint_goes_where_the_user_was_told_and_leaves_the_job_running`, smoke의 "one request for one savepoint" |
+| R14 | `a_lost_savepoint_is_not_sent_again_as_a_checkpoint`, `only_the_same_action_can_be_sent_again` |
+| R15 | `a_savepoint_succeeds_only_with_a_location_and_no_failure`, smoke의 "the savepoint is there" |
+| R17 | `the_place_of_a_savepoint_is_left_on_the_terminal` |
+
 ## 아직 확인하지 못한 것
 
 - 상태 조회가 3초 늦는 이유. `web.refresh-interval`의 기본값과 같아 REST cache로 추정합니다.
 - JobManager가 재시작된 뒤 `triggerId` 조회가 어떻게 답하는지, job의 시작 시각이 바뀌어 잠금이 풀리는지. 3단계 전에 측정합니다.
 - YARN과 Kubernetes, application mode에서 중지나 cancel 뒤 클러스터가 함께 내려갈 때의 응답. 3단계 전에
   측정합니다.
-- 2.1과 2.2의 쓰기 동작
+- 2.1과 2.2의 쓰기 동작. smoke가 보는 checkpoint와 savepoint의 결과 말고는 재지 않았습니다.
 - `CLAIM`으로 복원한 job을 cancel하면 원래 savepoint가 지워지는지. 4단계 전에 측정합니다.
 - 중지가 도중에 실패해 job이 `FAILED`가 되는 조건
 - rescale을 동시에 두 사람이 요청할 때의 결과와, checkpoint가 꺼진 job의 state. 5단계 전에 측정합니다.
