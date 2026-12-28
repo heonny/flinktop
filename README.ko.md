@@ -77,14 +77,15 @@ flinktop --url https://jobmanager:8081 --ca-cert ca.pem --client-cert me.pem --c
 
 ### 작업
 
-flinktop에서 체크포인트를 실행하고 savepoint를 만들 수 있습니다. 평소에는 꺼져 있고, 주소와 함께 직접 켜야 합니다.
+flinktop에서 체크포인트를 실행하고, savepoint를 만들고, savepoint를 남기며 job을 중지할 수 있습니다. 평소에는 꺼져 있고, 주소와 함께 직접 켜야 합니다.
 
 ```bash
 flinktop --url http://jobmanager:8081 --allow-actions
 ```
 
 켜면 맨 위 줄에 `ACTIONS ON`이 나옵니다. job을 열고 `x`를 누른 뒤 `j`와 `k`로 고르세요.
-클러스터와 job, 일어날 수 있는 일을 먼저 보여 주고, `yes`를 입력해야 요청을 보냅니다.
+클러스터와 job, 일어날 수 있는 일을 먼저 보여 주고, `yes`를 입력해야 요청을 보냅니다. job을 중지하려면 job id 앞
+6자를 입력해야 합니다. application mode에서처럼 앞 6자가 모두 `0`이면 job 이름을 입력합니다.
 
 - 요청을 스스로 다시 보내지 않습니다. 응답을 받지 못하면 `unknown`으로 표시하고, 보내기 전에 정한 id로 결과를 계속
   조회합니다. 결과를 알 때까지는 `x`에서 같은 요청을 같은 id로 다시 보낼 수 있습니다.
@@ -97,8 +98,13 @@ flinktop --url http://jobmanager:8081 --allow-actions
 
 savepoint는 클러스터에 설정된 경로에 canonical 형식으로 저장합니다. 경로는
 `execution.checkpointing.savepoint-dir`이나 예전 이름인 `state.savepoints.dir`에서 읽고, 둘 다 없으면 만들 수
-없습니다. Flink는 savepoint를 스스로 지우지 않습니다. savepoint가 실패하면 job이 재시작하거나 실패할 수 있습니다. Flink
+없습니다. `CLAIM` 방식으로 복원한 job이 없는 한 Flink는 savepoint를 지우지 않습니다. savepoint가 실패하면 job이 재시작하거나 실패할 수 있습니다. Flink
 2.0과 2.1은 state를 이 형식으로 쓸 수 없는 job을 재시작하며, 예제인 `StateMachineExample`도 그렇습니다.
+
+중지는 이런 savepoint를 만든 뒤 job을 끝냅니다. 끝난 job은 저절로 다시 시작하지 않습니다. savepoint가 있고 job이
+끝난 것까지 확인해야 성공으로 표시합니다. application mode의 클러스터는 job과 함께 내려가므로 savepoint만 확인될
+수 있습니다. 이때는 savepoint 위치와 함께 job이 끝난 것은 보지 못했다고 표시합니다. `web.cancel.enable: false`인
+클러스터에서는 중지하지 않습니다.
 
 ### 키
 

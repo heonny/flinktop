@@ -84,8 +84,8 @@ cluster.
 
 ### Actions
 
-flinktop can trigger a checkpoint and take a savepoint. This is off unless you ask for it,
-together with the address:
+flinktop can trigger a checkpoint, take a savepoint, and stop a job with a savepoint. This is
+off unless you ask for it, together with the address:
 
 ```bash
 flinktop --url http://jobmanager:8081 --allow-actions
@@ -93,7 +93,8 @@ flinktop --url http://jobmanager:8081 --allow-actions
 
 The header line then says `ACTIONS ON`. Open a job, press `x` and choose with `j` and `k`.
 flinktop shows the cluster, the job and what can happen, and sends the request once you have
-typed `yes`.
+typed what it asks for: `yes`, or to stop a job the first six characters of its id. Where
+those are all zeros, as they can be in application mode, it asks for the job's name.
 
 - It never repeats a request by itself. If the answer gets lost, it says `unknown` and keeps asking
   Flink for the outcome, by an id chosen before sending. Until that is known, `x` offers to
@@ -108,9 +109,15 @@ restarts. The question says so for such a job.
 
 A savepoint goes to the directory the cluster is configured with, by
 `execution.checkpointing.savepoint-dir` or the older `state.savepoints.dir`, in the canonical
-format. Without either, flinktop refuses to take one. Flink never deletes a savepoint by
-itself. If one fails, the job may restart or fail: Flink 2.0 and 2.1 restart a job whose state
+format. Without either, flinktop refuses to take one. Flink keeps a savepoint until you delete
+it, unless a job is restored from it in `CLAIM` mode. If one fails, the job may restart or fail: Flink 2.0 and 2.1 restart a job whose state
 they cannot write in that format, such as Flink's own example `StateMachineExample`.
+
+Stopping takes such a savepoint and ends the job, which nothing starts again by itself. It counts
+as succeeded once the savepoint is there and the job has finished. A cluster in application
+mode shuts down with its job, so flinktop may see only the savepoint. It then shows where that is
+and says that it did not see the job finish. With `web.cancel.enable: false`, flinktop refuses
+to stop a job.
 
 ### Keys
 
