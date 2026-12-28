@@ -4,10 +4,12 @@
 mod cluster;
 mod failures;
 mod plain;
+mod reasons;
 mod settings;
 
 pub use cluster::advice as node_advice;
 pub use plain::{plain, plain_labels};
+pub use reasons::{reason_text, thread_text};
 pub use settings::{Current, Setting};
 
 use settings::option;
@@ -524,6 +526,7 @@ mod tests {
     #[test]
     fn points_a_timed_out_checkpoint_at_the_bottleneck() {
         let failing = CheckpointsFailing {
+            at: 0,
             failed: 2,
             finished: 10,
             latest_failed: true,

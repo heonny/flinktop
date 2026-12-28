@@ -1,5 +1,6 @@
 mod attempts;
 mod checkpoint;
+mod evidence;
 mod flamegraph;
 mod job;
 mod metrics;
@@ -14,7 +15,7 @@ pub use metrics::{VertexMetric, VertexMetrics};
 use nodes::encode_segment;
 pub use nodes::{
     Environment, Jar, LogFile, Node, NodeContent, NodeMetrics, NodeTab, NodeText, Profile,
-    printable,
+    log_error, printable,
 };
 pub use vertex::{
     Accumulator, LoadedPanel, PanelData, PanelTab, PanelWatch, SubtaskTimes, SubtaskWatermark,
@@ -493,6 +494,7 @@ pub struct ExceptionEntry {
     /// `None` for a failure of the whole job rather than of one task.
     pub task_name: Option<String>,
     pub endpoint: Option<String>,
+    pub task_manager_id: Option<String>,
     pub failure_labels: BTreeMap<String, String>,
     /// Failures of other tasks caused by the same incident.
     pub concurrent_exceptions: Vec<ExceptionEntry>,
@@ -714,6 +716,7 @@ impl<T> Cached<T> {
     }
 }
 
+#[derive(Clone)]
 pub struct Client {
     agent: ureq::Agent,
     base_url: String,
@@ -772,7 +775,7 @@ impl Client {
     }
 
     /// Each part is read on its own, so that one failing endpoint does not hide the other.
-    fn cluster_config(&self) -> ClusterConfig {
+    pub fn cluster_config(&self) -> ClusterConfig {
         let options = self.get::<Vec<ConfigEntry>>("/jobmanager/config").ok();
         let taskmanagers = self.get::<TaskManagers>("/taskmanagers");
         ClusterConfig {
@@ -937,13 +940,13 @@ impl Client {
 
 /// For the screen, which others may see: `http://user:password@host` without the user.
 pub fn without_credentials(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return url.to_owned();
-    };
+    // An address without one does not work, but still ends up in the error that says so.
+    let scheme_end = url.find("://").map_or(0, |at| at + 3);
+    let (scheme, rest) = url.split_at(scheme_end);
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let (authority, path) = rest.split_at(end);
     let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    format!("{scheme}://{host}{path}")
+    format!("{scheme}{host}{path}")
 }
 
 /// Usually the cluster has a certificate of its own, which no public authority signed.
@@ -1115,6 +1118,7 @@ pub(crate) mod tests {
             ("http://me:p@ss@flink:8081/a@b", "http://flink:8081/a@b"),
             ("https://flink:8081", "https://flink:8081"),
             ("flink", "flink"),
+            ("me:pass@flink:8081/a", "flink:8081/a"),
         ] {
             assert_eq!(without_credentials(url), shown);
         }

@@ -3,6 +3,7 @@ mod analysis;
 mod api;
 mod diagnosis;
 mod history;
+mod investigation;
 mod node;
 mod scan;
 mod tls;
@@ -33,6 +34,7 @@ use api::{
 };
 use diagnosis::{ClusterDiagnosis, Diagnosis};
 use history::MetricHistory;
+use investigation::{Investigation, Plan};
 use node::{FetchRequest, Fetched, KeyOutcome, NodeView};
 use scan::{JobScan, NodeScan, ScanTarget};
 
@@ -116,6 +118,9 @@ const START_SHOWN_AT_MOST: Duration = scan::FIRST_ROUND;
 /// apart from the poller's timeout, which follows the refresh interval.
 const NODE_FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// The same problem can have come back with another cause.
+const FOUND_IS_KEPT: Duration = Duration::from_secs(60);
+
 /// A scan older than this no longer describes the job, as after a long time in another
 /// view. It leaves room for a slow round: 100 jobs of 4 vertices at a 100 ms round trip
 /// take 80 s of requests, and the scan runs a quarter of the time.
@@ -163,6 +168,10 @@ pub struct App {
     nodes_read_at: Option<Instant>,
     pub analysis: Analysis,
     pub analysis_table: TableState,
+    /// The last one asked for, also after it is over.
+    pub investigation: Option<Investigation>,
+    /// Whether the Analysis view shows it instead of the list.
+    pub shows_investigation: bool,
     /// Whether the open job or node was opened from the Analysis view, to go back there.
     is_from_analysis: bool,
     /// Since when the start screen shows; `None` once it is over.
@@ -403,9 +412,74 @@ impl App {
         self.analysis = new;
     }
 
+    fn selected_problem(&self) -> Option<&Item> {
+        match &self.investigation {
+            // As it is now, or as it was if it has passed.
+            Some(investigation) if self.shows_investigation => {
+                let mut items = self.analysis.items.iter();
+                let current = items.find(|item| item.is_same(&investigation.item));
+                current.or(Some(&investigation.item))
+            }
+            _ => self.analysis.items.get(self.analysis_table.selected()?),
+        }
+    }
+
+    /// Where to look for the cause of the selected problem, if there is more to find.
+    pub fn investigation_plan(&self) -> Option<Plan> {
+        let item = self.selected_problem()?;
+        // The age of a problem that has passed grows no more, so its time is kept instead.
+        if let Some(investigation) = &self.investigation
+            && self.shows_investigation
+            && !self.analysis.items.iter().any(|other| other.is_same(item))
+        {
+            return Some(investigation.plan.clone());
+        }
+        let ended = match &item.origin {
+            Origin::Job { jid, .. } => {
+                let jobs = self.snapshot.iter().flat_map(|snapshot| &snapshot.jobs);
+                let mut job = jobs.filter(|job| job.jid == *jid);
+                job.next().map(|job| job.start_time + job.duration.max(0))
+            }
+            Origin::Node(_) => None,
+        };
+        Plan::new(item, ended)
+    }
+
+    /// Shows what was found just before; asked again from there, it looks again.
+    fn investigate(&mut self, client: &Client) {
+        let Some(plan) = self.investigation_plan() else {
+            return;
+        };
+        let Some(item) = self.selected_problem().cloned() else {
+            return;
+        };
+        let known = self.investigation.as_ref();
+        let is_known = known.is_some_and(|i| {
+            i.item.is_same(&item) && (i.is_running() || i.updated.elapsed() < FOUND_IS_KEPT)
+        });
+        let is_running = known.is_some_and(Investigation::is_running);
+        if !is_known || (self.shows_investigation && !is_running) {
+            self.investigation = Some(Investigation::start(item, plan, client.clone()));
+        }
+        self.shows_investigation = true;
+        self.panel_scroll = 0;
+    }
+
+    /// Stops it, or goes back to the list. Returns whether there was one to leave.
+    fn leave_investigation(&mut self) -> bool {
+        if !std::mem::take(&mut self.shows_investigation) {
+            return false;
+        }
+        self.panel_scroll = 0;
+        if let Some(investigation) = self.investigation.as_mut().filter(|i| i.is_running()) {
+            investigation.stop();
+            self.shows_investigation = true;
+        }
+        true
+    }
+
     fn open_selected_problem(&mut self) {
-        let selected = self.analysis_table.selected();
-        let Some(item) = selected.and_then(|row| self.analysis.items.get(row)) else {
+        let Some(item) = self.selected_problem().cloned() else {
             return;
         };
         match &item.origin {
@@ -866,6 +940,8 @@ fn main() -> anyhow::Result<()> {
         analysis: Analysis::default(),
         analysis_table: TableState::default(),
         is_from_analysis: false,
+        investigation: None,
+        shows_investigation: false,
         started: Some(Instant::now()),
         scanned_jobs: BTreeMap::new(),
         scan_valid_for: SCAN_VALID_FOR.max(interval * 2),
@@ -883,6 +959,7 @@ fn main() -> anyhow::Result<()> {
         scan_targets,
         node_scans,
         node_requests,
+        client: new_client(NODE_FETCH_TIMEOUT),
     };
     let outcome = run(&mut terminal, &mut app, &channels, interval);
     ratatui::restore();
@@ -976,6 +1053,8 @@ struct Channels {
     scan_targets: Sender<Vec<ScanTarget>>,
     node_scans: Receiver<NodeScan>,
     node_requests: Sender<()>,
+    /// For investigations, each of which has a thread of its own.
+    client: Client,
 }
 
 fn run(
@@ -993,6 +1072,7 @@ fn run(
         scan_targets,
         node_scans,
         node_requests,
+        client,
     } = channels;
     // What the poller was last told to load; it starts on the overview by itself.
     let mut focus = Focus::Overview;
@@ -1016,6 +1096,9 @@ fn run(
         }
         while let Ok(scan) = node_scans.try_recv() {
             app.apply_node_scan(scan);
+        }
+        if let Some(investigation) = &mut app.investigation {
+            investigation.poll();
         }
         app.update_analysis(Instant::now());
         app.end_start(Instant::now());
@@ -1118,7 +1201,11 @@ fn run(
             (
                 View::Cluster | View::Analysis,
                 KeyCode::Esc | KeyCode::Backspace | KeyCode::Left | KeyCode::Char('h'),
-            ) => app.go_back(),
+            ) => {
+                if !(matches!(app.view, View::Analysis) && app.leave_investigation()) {
+                    app.go_back();
+                }
+            }
             (View::Cluster, KeyCode::Down | KeyCode::Char('j')) => {
                 app.cluster_table.select_next();
                 app.panel_scroll = 0;
@@ -1131,6 +1218,13 @@ fn run(
                 if let Some(node) = app.selected_node() {
                     app.view = View::Node(Box::new(NodeView::open(node, fetches)));
                 }
+            }
+            (View::Analysis, KeyCode::Char('a')) => app.investigate(client),
+            (View::Analysis, KeyCode::Down | KeyCode::Char('j')) if app.shows_investigation => {
+                app.panel_scroll = app.panel_scroll.saturating_add(1);
+            }
+            (View::Analysis, KeyCode::Up | KeyCode::Char('k')) if app.shows_investigation => {
+                app.panel_scroll = app.panel_scroll.saturating_sub(1);
             }
             (View::Analysis, KeyCode::Down | KeyCode::Char('j')) => {
                 app.analysis_table.select_next();
@@ -1313,6 +1407,8 @@ mod tests {
             analysis: Analysis::default(),
             analysis_table: TableState::default(),
             is_from_analysis: false,
+            investigation: None,
+            shows_investigation: false,
             started: None,
             scanned_jobs: BTreeMap::new(),
             scan_valid_for: SCAN_VALID_FOR,
@@ -1666,6 +1762,69 @@ mod tests {
             "not known to have no exception"
         );
         assert_eq!(app.analysis.unclear.len(), 1);
+    }
+
+    #[test]
+    fn an_investigation_is_stopped_first_and_left_second_and_kept() {
+        // Nothing listens there, so it ends by itself at the latest.
+        let client = Client::new(
+            "http://127.0.0.1:9",
+            Duration::from_secs(1),
+            Default::default(),
+        );
+        let mut app = app_with_jobs(&[("a", "FAILED"), ("b", "FAILED")]);
+        app.view = View::Analysis;
+        app.apply_scan(scan("a", "FAILED", None));
+        app.apply_scan(scan("b", "FAILED", None));
+        app.update_analysis(Instant::now());
+        app.investigate(&client);
+        let jid = |app: &App| match &app.investigation.as_ref().unwrap().item.origin {
+            Origin::Job { jid, .. } => jid.clone(),
+            Origin::Node(_) => panic!("no node has a problem"),
+        };
+        let first = jid(&app);
+        assert!(app.shows_investigation);
+        assert!(app.leave_investigation());
+        assert!(app.shows_investigation, "only stopped");
+        assert!(app.leave_investigation());
+        assert!(!app.shows_investigation);
+        assert!(!app.leave_investigation(), "there is none to leave");
+
+        app.investigate(&client);
+        let is_running = |app: &App| app.investigation.as_ref().unwrap().is_running();
+        assert!(
+            app.shows_investigation && !is_running(&app),
+            "as it was left"
+        );
+        app.investigate(&client);
+        assert!(is_running(&app), "asked again");
+
+        let current = app.selected_problem().unwrap();
+        assert!(app.analysis.items.iter().any(|i| std::ptr::eq(i, current)));
+        let kept = Plan::Threads {
+            jid: "a".into(),
+            vertex: "v".into(),
+        };
+        app.investigation.as_mut().unwrap().plan = kept.clone();
+        app.analysis.items.clear();
+        assert_eq!(
+            app.investigation_plan(),
+            Some(kept),
+            "the problem has passed"
+        );
+        app.update_analysis(Instant::now());
+        app.leave_investigation();
+        app.leave_investigation();
+        let long_ago = Instant::now().checked_sub(FOUND_IS_KEPT).unwrap();
+        app.investigation.as_mut().unwrap().updated = long_ago;
+        app.investigate(&client);
+        assert!(is_running(&app), "what was found is too old");
+
+        app.leave_investigation();
+        app.leave_investigation();
+        app.analysis_table.select_next();
+        app.investigate(&client);
+        assert_ne!(jid(&app), first);
     }
 
     #[test]

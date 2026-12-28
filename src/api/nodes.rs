@@ -5,7 +5,7 @@ use anyhow::{Context, bail};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use super::{Client, ConfigEntry, Metric, set_options};
+use super::{Client, ConfigEntry, Metric, set_options, without_credentials};
 
 /// A process of the cluster: its files, threads, configuration and metrics can be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,7 +22,7 @@ impl Node {
         }
     }
 
-    fn path(&self) -> String {
+    pub(super) fn path(&self) -> String {
         match self {
             Node::JobManager => "/jobmanager".to_owned(),
             Node::TaskManager(id) => format!("/taskmanagers/{id}"),
@@ -206,7 +206,7 @@ struct ThreadInfo {
 
 /// Flink serves logs whole, without range requests, so a large file is read to the end
 /// and only this much of its tail is kept.
-const TEXT_TAIL_BYTES: usize = 16 << 20;
+pub(super) const TEXT_TAIL_BYTES: usize = 16 << 20;
 /// Replaces ureq's default 10 MB cap on a JSON body, which a TaskManager with many more
 /// threads than the 1.4 MB dump seen on 2.2.1 could pass; it remains a guard against an
 /// unbounded body.
@@ -273,19 +273,27 @@ impl Client {
             .agent
             .get(&url)
             .call()
-            .with_context(|| format!("GET {url}"))?;
-        let (tail, total_bytes) = read_tail(response.body_mut().as_reader(), TEXT_TAIL_BYTES)
-            .with_context(|| format!("GET {url}"))?;
+            .with_context(|| format!("GET {}", without_credentials(&url)))?;
+        let (tail, total_bytes) =
+            read_tail(response.body_mut().as_reader(), TEXT_TAIL_BYTES, |_| Ok(()))
+                .with_context(|| format!("GET {}", without_credentials(&url)))?;
         Ok(NodeContent::Text(NodeText {
             text: printable(&String::from_utf8_lossy(&tail)),
             total_bytes,
         }))
     }
 
-    fn thread_dump(&self, path: &str) -> anyhow::Result<NodeContent> {
+    /// Every thread as Flink writes it, its name first.
+    pub fn threads(&self, taskmanager: &str) -> anyhow::Result<Vec<String>> {
+        let node = Node::TaskManager(taskmanager.to_owned());
+        let dump = self.read_thread_dump(&format!("{}/thread-dump", node.path()))?;
+        let threads = dump.thread_infos.into_iter();
+        Ok(threads.map(|thread| thread.stringified).collect())
+    }
+
+    fn read_thread_dump(&self, path: &str) -> anyhow::Result<ThreadDump> {
         let url = format!("{}{path}", self.base_url);
-        let dump: ThreadDump = self
-            .agent
+        self.agent
             .get(&url)
             .call()
             .and_then(|mut response| {
@@ -295,7 +303,11 @@ impl Client {
                     .limit(THREAD_DUMP_MAX_BYTES)
                     .read_json()
             })
-            .with_context(|| format!("GET {url}"))?;
+            .with_context(|| format!("GET {}", without_credentials(&url)))
+    }
+
+    fn thread_dump(&self, path: &str) -> anyhow::Result<NodeContent> {
+        let dump = self.read_thread_dump(path)?;
         let text: Vec<&str> = dump
             .thread_infos
             .iter()
@@ -325,6 +337,10 @@ pub fn printable(text: &str) -> String {
     out
 }
 
+pub fn log_error(node: &Node, error: &anyhow::Error) -> String {
+    error_message(node, &NodeTab::Log, error)
+}
+
 /// For a file, 404 is the JobManager's answer when it is missing and 500 the
 /// TaskManager's on 2.2.1. The log list and thread dump have no such meaning for them.
 fn error_message(node: &Node, tab: &NodeTab, error: &anyhow::Error) -> String {
@@ -341,7 +357,11 @@ fn error_message(node: &Node, tab: &NodeTab, error: &anyhow::Error) -> String {
 
 /// Reads everything but keeps only the last `keep` bytes, cut at a line start so the
 /// first line shown is whole.
-fn read_tail(mut reader: impl Read, keep: usize) -> std::io::Result<(Vec<u8>, u64)> {
+pub(super) fn read_tail(
+    mut reader: impl Read,
+    keep: usize,
+    mut on_progress: impl FnMut(u64) -> std::io::Result<()>,
+) -> std::io::Result<(Vec<u8>, u64)> {
     let mut kept = Vec::new();
     let mut total = 0u64;
     let mut chunk = vec![0u8; 64 << 10];
@@ -351,6 +371,7 @@ fn read_tail(mut reader: impl Read, keep: usize) -> std::io::Result<(Vec<u8>, u6
             break;
         }
         total += read as u64;
+        on_progress(total)?;
         kept.extend_from_slice(&chunk[..read]);
         // Trimming only past twice the budget keeps the copying amortized.
         if kept.len() > 2 * keep {
@@ -438,10 +459,38 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_request_does_not_show_the_password_in_the_address() {
+        // Nothing listens there.
+        let client = Client::new(
+            "http://admin:s3cret@127.0.0.1:9",
+            std::time::Duration::from_secs(1),
+            Default::default(),
+        );
+        let node = Node::TaskManager("tm".into());
+        let errors = [
+            client.node_content(&node, &NodeTab::Log).err(),
+            client.node_content(&node, &NodeTab::ThreadDump).err(),
+            client.threads("tm").err().map(|e| format!("{e:#}")),
+        ];
+        for error in errors.map(Option::unwrap) {
+            assert!(
+                error.contains("GET ") && !error.contains("s3cret"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
     fn read_tail_keeps_whole_lines_from_the_end() {
         let text = b"first\nsecond\nthird\n";
-        assert_eq!(read_tail(&text[..], 100).unwrap(), (text.to_vec(), 19));
-        assert_eq!(read_tail(&text[..], 8).unwrap(), (b"third\n".to_vec(), 19));
+        assert_eq!(
+            read_tail(&text[..], 100, |_| Ok(())).unwrap(),
+            (text.to_vec(), 19)
+        );
+        assert_eq!(
+            read_tail(&text[..], 8, |_| Ok(())).unwrap(),
+            (b"third\n".to_vec(), 19)
+        );
     }
 
     #[test]

@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 pub use cluster::{ClusterDiagnosis, NodeFinding, NodeProblem};
-pub use failures::{Failure, FailureCause};
+pub use failures::{Failure, FailureCause, known_cause};
 
 use crate::api::{Checkpoints, ClusterOverview, JobDetail, LoadedJob, Vertex, is_diagnosed_state};
 
@@ -96,6 +96,8 @@ impl Bottleneck {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CheckpointsFailing {
+    /// When the latest failed, epoch millis.
+    pub at: i64,
     pub failed: usize,
     pub finished: usize,
     pub latest_failed: bool,
@@ -517,6 +519,7 @@ fn checkpoint_findings(checkpoints: &Checkpoints) -> Vec<Finding> {
     if let Some(latest_failure) = failed.first() {
         let message = latest_failure.failure_message.clone();
         findings.push(Finding::CheckpointsFailing(CheckpointsFailing {
+            at: latest_failure.trigger_timestamp + latest_failure.end_to_end_duration.max(0),
             failed: failed.len(),
             finished: finished.len(),
             latest_failed: finished[0].status == "FAILED",

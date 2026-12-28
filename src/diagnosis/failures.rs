@@ -100,10 +100,13 @@ pub struct Failure {
     /// The job is down because of this one, not just after it.
     pub job_is_down: bool,
     pub age_ms: i64,
+    /// When the latest happened, epoch millis.
+    pub at: i64,
     /// The innermost exception of the latest failure.
     pub root: String,
     pub task: Option<String>,
     pub endpoint: Option<String>,
+    pub taskmanager: Option<String>,
     /// Every one of several failures hit the same TaskManager although there are others,
     /// and the cause is one a bad machine can have.
     pub suspect_machine: bool,
@@ -119,14 +122,22 @@ impl Failure {
     }
 }
 
+fn cause_rank(lower_case: &str) -> Option<usize> {
+    CAUSE_TEXTS
+        .iter()
+        .position(|(_, needles)| needles.iter().any(|needle| lower_case.contains(needle)))
+}
+
+pub fn known_cause(lower_case: &str) -> Option<FailureCause> {
+    cause_rank(lower_case).map(|rank| CAUSE_TEXTS[rank].0)
+}
+
 /// Failures of one incident arrive in any order, so the telling one may be among the
 /// concurrent ones.
 pub fn cause_of(entry: &ExceptionEntry) -> FailureCause {
     let rank = |entry: &ExceptionEntry| {
         let text = format!("{}\n{}", entry.exception_name, entry.stacktrace).to_lowercase();
-        CAUSE_TEXTS
-            .iter()
-            .position(|(_, needles)| needles.iter().any(|needle| text.contains(needle)))
+        cause_rank(&text)
     };
     std::iter::once(entry)
         .chain(&entry.concurrent_exceptions)
@@ -185,9 +196,11 @@ pub fn findings(detail: &JobDetail, exceptions: &Exceptions, taskmanagers: u32) 
             repeating: !has_failed && within_window >= REPEATING_COUNT,
             job_is_down: index == 0 && detail.state != "RUNNING",
             age_ms: detail.now.max(now) - latest.timestamp,
+            at: latest.timestamp,
             root: root_line(latest).to_owned(),
             task: latest.task_name.clone(),
             endpoint: latest.endpoint.clone(),
+            taskmanager: latest.task_manager_id.clone(),
             suspect_machine: cause.can_be_the_machine()
                 && taskmanagers > 1
                 && same.len() > 1

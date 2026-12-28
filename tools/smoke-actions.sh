@@ -1,5 +1,6 @@
 #!/bin/sh
-# Checks the actions that change a cluster, and that nothing else does. It starts a cluster
+# Checks the actions that change a cluster, and that nothing else does, and that the cause of a
+# problem is found, for which it breaks the cluster. It starts a cluster
 # of its own and takes no address, so that it can never act on a real one.
 #
 # usage: tools/smoke-actions.sh <flinktop binary> <flink image>
@@ -330,3 +331,14 @@ print(job["state"], *[vertex["parallelism"] for vertex in job["vertices"]])' "$a
 [ "$now" = "RUNNING 2 1" ] || fail "the job is $now"
 echo "ok   only the chosen vertex has another parallelism"
 expect_changes "one request for one rescale" 8
+
+# Flink reports only that the checkpoint failed. Why is in the log of the JobManager.
+docker exec --user 0 "$name-jobmanager" sh -c \
+    'chown -R root /savepoints/checkpoints && chmod -R 555 /savepoints/checkpoints'
+start_flinktop --lang en
+press Escape Tab Tab
+expect "analysis finds the problem" '● +State machine job'
+press a
+expect "and its cause" 'Flink could not use a file or directory it needs'
+expect "with the line of the log" 'Mkdirs failed to create'
+expect_changes "without changing anything" 8

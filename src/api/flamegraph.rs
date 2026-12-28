@@ -3,7 +3,7 @@
 use anyhow::{Context, bail};
 use serde::Deserialize;
 
-use super::Client;
+use super::{Client, without_credentials};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlameMode {
@@ -126,8 +126,8 @@ impl Client {
             .get(&url)
             .call()
             .and_then(|mut response| response.body_mut().read_to_string())
-            .with_context(|| format!("GET {url}"))?;
-        parse(&json).with_context(|| format!("GET {url}"))
+            .with_context(|| format!("GET {}", without_credentials(&url)))?;
+        parse(&json).with_context(|| format!("GET {}", without_credentials(&url)))
     }
 }
 

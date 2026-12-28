@@ -279,7 +279,7 @@ fn push_wrapped(
 
 /// Breaks between words, and inside a word only when it is wider than a whole row, as
 /// some option names are on a narrow terminal.
-fn wrap_words(text: &str, width: usize) -> Vec<String> {
+pub(super) fn wrap_words(text: &str, width: usize) -> Vec<String> {
     let mut rows = Vec::new();
     let mut row = String::new();
     let mut used = 0;

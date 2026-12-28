@@ -264,9 +264,11 @@ mod tests {
             repeating: false,
             job_is_down: false,
             age_ms: 0,
+            at: 0,
             root: String::new(),
             task: None,
             endpoint: None,
+            taskmanager: None,
             suspect_machine: false,
         };
         assert!(after_failure(&older, "RUNNING", Lang::En).starts_with("It runs again"));

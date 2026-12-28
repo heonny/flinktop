@@ -11,6 +11,7 @@ mod exceptions;
 mod fields;
 mod flamegraph;
 mod graph;
+mod investigation;
 mod job;
 mod metrics;
 mod node;
@@ -117,6 +118,21 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         }
         (View::Analysis, Some(_)) => {
             let content = cluster_tabs(frame, body, 2, &app.analysis);
+            if let Some(investigation) = app
+                .investigation
+                .as_ref()
+                .filter(|_| app.shows_investigation)
+            {
+                investigation::render(
+                    frame,
+                    content,
+                    investigation,
+                    app.lang,
+                    &mut app.panel_scroll,
+                );
+                frame.render_widget(status_line(app), status);
+                return;
+            }
             analysis::render(
                 frame,
                 content,
@@ -638,6 +654,11 @@ fn status_line(app: &App) -> Line<'_> {
     let keys = match &app.view {
         View::Jobs => " q quit  j/k move  enter open  tab next view  r refresh ",
         View::Cluster => " esc back  tab next view  j/k move  enter logs  pgup/pgdn panel  q quit  r refresh ",
+        View::Analysis if app.shows_investigation => match &app.investigation {
+            Some(i) if i.is_running() => " esc stop  tab next view  enter open  pgup/pgdn scroll  q quit ",
+            _ => " esc back  tab next view  enter open  a look again  pgup/pgdn scroll  q quit ",
+        },
+        View::Analysis if app.investigation_plan().is_some() => " esc back  tab next view  j/k move  a find the cause  enter more  pgup/pgdn panel  q quit  r refresh ",
         View::Analysis => " esc back  tab next view  j/k move  enter more  pgup/pgdn panel  q quit  r refresh ",
         View::Node(view) => match view.body {
             NodeBody::Files(..) => " esc back  tab/number tab  j/k move  enter open  r reload  q quit ",
@@ -722,6 +743,14 @@ fn state_style(state: &str) -> Style {
     Style::new().fg(color)
 }
 
+fn progress_bar(done: u64, total: u64, width: usize) -> String {
+    let filled = (u128::from(done.min(total)) * width as u128)
+        .checked_div(u128::from(total))
+        .and_then(|filled| usize::try_from(filled).ok())
+        .unwrap_or(0);
+    "█".repeat(filled) + &"░".repeat(width - filled)
+}
+
 /// Short spans such as checkpoint durations, where seconds would round to zero.
 pub fn format_millis(ms: i64) -> String {
     match ms {
@@ -794,7 +823,7 @@ fn format_duration(ms: i64) -> String {
 mod tests {
     use super::{
         ellipsize, format_bytes, format_count, format_duration, format_millis, format_rate,
-        sparkline,
+        progress_bar, sparkline,
     };
     use ratatui::text::Span;
 
@@ -845,5 +874,13 @@ mod tests {
         assert_eq!(format_count(0), "0");
         assert_eq!(format_count(6_559), "6,559");
         assert_eq!(format_count(20_382_465), "20,382,465");
+    }
+
+    #[test]
+    fn the_bar_is_full_only_when_all_is_done() {
+        assert_eq!(progress_bar(0, 2, 30), "░".repeat(30));
+        assert_eq!(progress_bar(16, 32, 30), "█".repeat(15) + &"░".repeat(15));
+        assert!(progress_bar(31, 32, 30).ends_with('░'));
+        assert_eq!(progress_bar(32, 32, 30), "█".repeat(30));
     }
 }

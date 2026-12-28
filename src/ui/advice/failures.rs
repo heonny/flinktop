@@ -7,7 +7,7 @@ use crate::diagnosis::{Failure, FailureCause};
 use crate::ui::format_duration;
 
 pub fn advice(failure: &Failure, lang: Lang) -> Advice {
-    let (actions, settings) = steps(failure, lang);
+    let (actions, settings) = steps(failure.cause, failure.repeating, lang);
     Advice {
         headline: headline(failure, lang),
         evidence: evidence(failure, lang),
@@ -28,7 +28,7 @@ fn headline(failure: &Failure, lang: Lang) -> String {
     }
 }
 
-fn cause_text(cause: FailureCause, lang: Lang) -> &'static str {
+pub fn cause_text(cause: FailureCause, lang: Lang) -> &'static str {
     match (cause, lang) {
         (FailureCause::HeapSpace, Lang::En) => "out of JVM heap",
         (FailureCause::HeapSpace, Lang::Ko) => "JVM heap 부족",
@@ -84,15 +84,21 @@ fn evidence(failure: &Failure, lang: Lang) -> Vec<String> {
 
 type Steps = (Vec<&'static str>, Vec<Setting>);
 
-fn steps(failure: &Failure, lang: Lang) -> Steps {
+/// For a cause that was found elsewhere than in the exceptions.
+pub fn first_step_of(cause: FailureCause, lang: Lang) -> &'static str {
+    let (actions, _) = steps(cause, false, lang);
+    actions.first().copied().unwrap_or_default()
+}
+
+fn steps(cause: FailureCause, repeating: bool, lang: Lang) -> Steps {
     match lang {
-        Lang::En => steps_en(failure),
-        Lang::Ko => steps_ko(failure),
+        Lang::En => steps_en(cause, repeating),
+        Lang::Ko => steps_ko(cause, repeating),
     }
 }
 
-fn steps_en(failure: &Failure) -> Steps {
-    match failure.cause {
+fn steps_en(cause: FailureCause, repeating: bool) -> Steps {
+    match cause {
         FailureCause::HeapSpace => (
             vec![
                 "Compare HEAP across TaskManagers in the Cluster view. If only one is full, look for data skew first.",
@@ -197,7 +203,7 @@ fn steps_en(failure: &Failure) -> Steps {
                 "longer waits give it time to recover",
             )],
         ),
-        FailureCause::Other if failure.repeating => (
+        FailureCause::Other if repeating => (
             vec![
                 "Read the stack trace in 3 Exceptions, starting from the last Caused by.",
                 "Fix the job or its input: the failure returns after every restart.",
@@ -211,8 +217,8 @@ fn steps_en(failure: &Failure) -> Steps {
     }
 }
 
-fn steps_ko(failure: &Failure) -> Steps {
-    match failure.cause {
+fn steps_ko(cause: FailureCause, repeating: bool) -> Steps {
+    match cause {
         FailureCause::HeapSpace => (
             vec![
                 "Cluster 화면에서 TaskManager별 HEAP을 비교합니다. 한 대만 가득 찼다면 데이터 쏠림부터 확인합니다.",
@@ -317,7 +323,7 @@ fn steps_ko(failure: &Failure) -> Steps {
                 "더 오래 기다리면 외부 시스템이 회복할 시간이 생깁니다",
             )],
         ),
-        FailureCause::Other if failure.repeating => (
+        FailureCause::Other if repeating => (
             vec![
                 "3 Exceptions에서 마지막 Caused by부터 stack trace를 읽습니다.",
                 "job이나 입력을 고칩니다. 재시작할 때마다 같은 실패가 돌아옵니다.",
@@ -362,9 +368,11 @@ mod tests {
                 repeating: false,
                 job_is_down: true,
                 age_ms: 0,
+                at: 0,
                 root: String::new(),
                 task: None,
                 endpoint: None,
+                taskmanager: None,
                 suspect_machine: false,
             };
             for lang in [Lang::En, Lang::Ko] {

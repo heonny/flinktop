@@ -4,7 +4,7 @@ use ratatui::style::{Color, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
-use super::MUTED;
+use super::{MUTED, progress_bar};
 use crate::App;
 
 /// FLINKTOP, letter by letter. Full blocks, since an outline of slashes and underscores is
@@ -37,7 +37,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     lines.push(concat!("v", env!("CARGO_PKG_VERSION")).fg(MUTED).into());
     lines.push(Line::default());
     let (done, total) = app.start_progress();
-    lines.push(bar(done, total).into());
+    lines.push(progress_bar(done as u64, total as u64, BAR_WIDTH).into());
     lines.push(match (&app.snapshot, &app.last_error) {
         (None, Some(_)) => "Could not reach the JobManager. Retrying...".red().into(),
         (None, None) => "Connecting...".into(),
@@ -79,27 +79,14 @@ fn name_row<'a>(row: usize) -> Line<'a> {
     Line::from(spans)
 }
 
-fn bar(done: usize, total: usize) -> String {
-    let filled = (BAR_WIDTH * done).checked_div(total).unwrap_or(0);
-    "█".repeat(filled) + &"░".repeat(BAR_WIDTH - filled)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{NAME_WIDTH, bar, name_row};
+    use super::{NAME_WIDTH, name_row};
 
     #[test]
     fn every_row_of_the_name_is_as_wide_as_the_others() {
         for row in 0..5 {
             assert_eq!(name_row(row).width(), usize::from(NAME_WIDTH));
         }
-    }
-
-    #[test]
-    fn the_bar_is_full_only_when_all_is_done() {
-        assert_eq!(bar(0, 2), "░".repeat(30));
-        assert_eq!(bar(16, 32), "█".repeat(15) + &"░".repeat(15));
-        assert!(bar(31, 32).ends_with('░'));
-        assert_eq!(bar(32, 32), "█".repeat(30));
     }
 }
