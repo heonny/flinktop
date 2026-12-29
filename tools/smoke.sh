@@ -44,7 +44,7 @@ expect() {
 
 trap 'tmux kill-session -t "$session" 2>/dev/null || true' EXIT
 # tmux joins the arguments into one shell command.
-tmux -u new-session -d -s "$session" -x 120 -y 40 "$binary --url $url --interval 1 $*; echo HAS QUIT; sleep 60"
+tmux -u new-session -d -s "$session" -x 120 -y 40 "$binary --url $url --interval 1 $*; echo HAS QUIT \$?; sleep 60"
 
 expect "jobs" 'ok +RUNNING +State machine job'
 press Enter
@@ -109,4 +109,14 @@ expect "analysis" 'No problem found\.'
 press BTab BTab
 expect "back to the jobs" 'Jobs \([0-9]+\)'
 press q
-expect "quit" '^HAS QUIT'
+expect "quit" '^HAS QUIT 0'
+
+# macOS has no setsid.
+command -v setsid >/dev/null || exit 0
+# In a session of its own it has no terminal, as when cron starts it.
+if setsid -w "$binary" --url "$url" "$@" </dev/null >/dev/null 2>&1; then code=0; else code=$?; fi
+if [ "$code" -ne 1 ]; then
+    echo "FAIL without a terminal: exit code $code"
+    exit 1
+fi
+echo "ok   without a terminal"

@@ -15,6 +15,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use anyhow::Context;
 use clap::Parser;
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{
@@ -948,7 +949,12 @@ fn main() -> anyhow::Result<()> {
         desk,
     };
 
-    let mut terminal = ratatui::init();
+    let mut terminal = ratatui::try_init()
+        .inspect_err(|_| {
+            // It can fail after it has changed the terminal.
+            let _ = ratatui::try_restore();
+        })
+        .context("flinktop needs a terminal")?;
     let channels = Channels {
         results,
         commands,
