@@ -10,6 +10,8 @@ what to look at first and which setting to consider.
 
 ![Jobs view: the DIAG column marks a bottleneck and a job in a restart loop](docs/img/jobs.png)
 
+![Analysis view: the problems of all jobs, with what to do first for the selected one](docs/img/analysis.png)
+
 It is built for on-site maintenance where the JobManager's web port cannot be reached from
 your laptop: SSH into a cluster node and run `flinktop` there. It is a single binary that
 reads the same REST API as the Web Dashboard. It only reads and never changes the cluster,
@@ -104,6 +106,8 @@ flinktop shows the cluster, the job and what can happen, and sends the request o
 typed what it asks for: `yes`, or to rescale, stop or cancel a job the first six characters of
 its id. Where those are all zeros, as they can be in application mode, it asks for the job's name.
 
+![The actions of a job, chosen with x](docs/img/actions.png)
+
 - It never repeats a request by itself. If the answer gets lost, it says `unknown` and keeps asking
   Flink for the outcome, by an id chosen before sending. Until that is known, `x` offers to
   send the same request again under the same id. A cancel or rescale has no id: flinktop watches
@@ -186,7 +190,7 @@ accumulators, and a timeline of the states each subtask went through. The last t
   bold. `m` switches between all, on-CPU and off-CPU samples. The cluster needs
   `rest.flamegraph.enabled: true`, and it samples the threads only while someone looks.
 
-![A running job's vertices, with the selected vertex in the panel](docs/img/job-running.png)
+![A running job's vertices, with the back pressure of the selected one's subtasks in the panel](docs/img/job-running.png)
 
 `Enter` on a checkpoint opens it: which operators acknowledged it, how long each took and
 how much it stored, and for the selected operator the start delay, alignment, sync and async
@@ -209,7 +213,7 @@ as it usually does in containers, there are no log files to show; read them with
 
 ![Cluster view with the JobManager and two TaskManagers](docs/img/cluster.png)
 
-![A TaskManager's log in the node view](docs/img/node-log.png)
+![The JobManager's log in the node view, searched for a failure](docs/img/node-log.png)
 
 A node view also has a Metrics tab, reloaded every refresh interval: heap, metaspace,
 managed, direct and network memory, garbage collection, CPU, threads and open files, with
@@ -243,6 +247,8 @@ status line offers it when there is something to look at:
 | The job fails, or a TaskManager is lost or silent | The logs of the JobManager and of that TaskManager, of the 2 minutes before, and while it is silent |
 | Checkpoints fail | The JobManager's log, which has the reason that Flink's own pages leave out |
 | A vertex cannot keep up | What the thread of its busiest subtask is doing, in 5 looks over a second or two |
+
+![A finished search: the vertex waits in the job's own code, with the line](docs/img/investigation.png)
 
 It shows each step, with a bar where the size is known. `Esc` stops it, what was found is kept
 for a minute, and `a` looks again. A whole log is read each time, as Flink serves no parts of

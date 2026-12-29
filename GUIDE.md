@@ -18,6 +18,9 @@ Change one setting at a time, then watch the same screen again to see whether it
 0. Not sure where to look? Press `Tab` until **Analysis** opens. It lists what is wrong, the
    worst first, with what to do first, and `a` searches the logs and threads for the cause. The
    steps below are for looking yourself.
+
+   ![Analysis: the problems, the worst first, and what to do about the selected one](docs/img/analysis.png)
+
 1. Read the header line. `slots N/M free` tells whether there is room to add parallelism,
    and the job counts show at a glance whether anything has failed.
 2. In the Jobs view, look at DIAG first: `●` marks the jobs with a problem. Then look at
@@ -54,6 +57,16 @@ How to find the bottleneck:
 | High BP all the way back to the source, and the last vertex has high BUSY | The sink is the bottleneck, often an external system such as a database or a Kafka topic. | Check the external system first. Raising sink parallelism helps only if the external system can take more writes. |
 | Every vertex has low BUSY and low BP, but OUT/s of the source is lower than expected | The job is not the limit. The source has nothing more to read, or reads slowly. | Check the source: Kafka partition count and lag, or the upstream producer. More parallelism than source partitions leaves subtasks idle. |
 | BUSY is high but IN/s is small compared with similar vertices | Probably data skew: BUSY shows the worst subtask, so one hot key can keep one subtask at 100% while the rest idle. | Open **Data Skew**, the last page of the job's Job section on `5`: it lists the most uneven vertices first, with the records of the busiest subtask next to the average. Raising parallelism does not help skew. Press `]` until the panel shows **BackPressure**, which lists BUSY per subtask, and fix the key distribution in the job. |
+
+Here vertex 2 is the bottleneck: it is busy all the time, and the source before it waits.
+
+![Vertex 2 has BUSY 100%, and vertex 1 before it a high BP](docs/img/job-running.png)
+
+To see what a bottleneck spends its time on, select it in the Analysis view and press `a`. It says
+what the thread of the busiest subtask is doing, such as computing or waiting for an external
+system, and names the line of code where it finds one.
+
+![The result: it waits in the job's own code, with the line](docs/img/investigation.png)
 
 The panel under the vertex table answers the per-subtask questions. `[` and `]` switch
 its tabs for the selected vertex:
@@ -105,6 +118,8 @@ Press `Enter` on a slow or failed checkpoint to see where the time went:
   the time spent taking the snapshot and storing it. A long ASYNC with a large SIZE points
   to the state's size or slow storage.
 
+![A failed checkpoint: vertices 2 and 3 never acknowledged it](docs/img/checkpoint.png)
+
 Flink keeps only the last `web.checkpoints.history` checkpoints, 10 by default. flinktop
 keeps what it has already read of an open checkpoint, but cannot load more of it once Flink
 has dropped it.
@@ -135,10 +150,14 @@ Open the job's **Exceptions** section. It lists failures newest first, with the 
 the TaskManager where each happened. Select one to read the full stack trace, its failure
 labels, and other tasks that failed at the same time in yellow.
 
+![The same failure after every restart, with its stack trace](docs/img/exceptions.png)
+
 1. Read the first exception and its stack trace. The root cause is usually at the bottom,
    in the last `Caused by`.
 2. Note the LOCATION. If failures always come from the same TaskManager, the machine is
-   suspect, not the job. Go to the Cluster view and check that TaskManager.
+   suspect, not the job. Go to the Cluster view and check that TaskManager. With the Adaptive
+   Scheduler, Flink may not say where a task failed: TASK is then `(global failure)` and
+   LOCATION is `-`, and the stack trace has to do.
 3. Open that TaskManager's **Log** tab, press `/`, and search for the exception's class
    name or for `ERROR` to see what happened just before it.
 

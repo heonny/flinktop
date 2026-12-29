@@ -10,6 +10,8 @@ Apache Flink 클러스터를 위한 터미널 UI입니다. Web Dashboard가 보�
 
 ![Jobs 화면: DIAG 열이 병목과 재시작을 반복하는 job을 표시한 모습](docs/img/jobs.png)
 
+![Analysis 화면: 모든 job의 문제와, 선택한 문제에서 먼저 할 일](docs/img/analysis.ko.png)
+
 노트북에서 JobManager 웹 포트에 접근할 수 없는 현장 유지보수를 위해 만들었습니다. 클러스터
 노드에 SSH로 접속해 그곳에서 `flinktop`을 실행하면 됩니다. 단일 바이너리이고, Web Dashboard와 같은
 REST API를 읽습니다. [`--allow-actions`](#작업)로 켜지 않는 한 읽기만 하고
@@ -94,6 +96,8 @@ flinktop --url http://jobmanager:8081 --allow-actions
 클러스터와 job, 일어날 수 있는 일을 먼저 보여 주고, `yes`를 입력해야 요청을 보냅니다. 병렬도를 바꾸거나 job을 중지, 취소하려면 job id 앞
 6자를 입력해야 합니다. application mode에서처럼 앞 6자가 모두 `0`이면 job 이름을 입력합니다.
 
+![x를 눌러 연 job의 작업 목록](docs/img/actions.png)
+
 - 요청을 스스로 다시 보내지 않습니다. 응답을 받지 못하면 `unknown`으로 표시하고, 보내기 전에 정한 id로 결과를 계속
   조회합니다. 결과를 알 때까지는 `x`에서 같은 요청을 같은 id로 다시 보낼 수 있습니다. 취소와
   병렬도 변경에는 id가 없으므로 job을 보고 확인하고, 결과를 모르는 동안에도 `x`에서 모든 작업을 고를 수 있습니다.
@@ -168,7 +172,7 @@ subtask가 거친 상태의 timeline입니다. 마지막 두 탭은 다음과 �
   표시합니다. `m`으로 전체, on-CPU, off-CPU를 전환합니다. 클러스터에 `rest.flamegraph.enabled: true`가
   필요하며, Flink는 누군가 볼 때만 thread를 표본 추출합니다.
 
-![실행 중인 job의 vertex와 선택한 vertex의 패널](docs/img/job-running.png)
+![실행 중인 job의 vertex와, 선택한 vertex의 subtask별 back pressure](docs/img/job-running.png)
 
 체크포인트에서 `Enter`를 누르면 상세 화면이 열립니다. 어느 operator가 응답했는지, 각각 얼마나
 걸리고 얼마나 저장했는지 보여 주고, 선택한 operator는 subtask마다 시작 지연, 정렬, sync, async 시간을
@@ -189,7 +193,7 @@ Cluster 화면은 JobManager와 각 TaskManager를 나열하고, slot, CPU 부�
 
 ![JobManager와 TaskManager 두 대가 있는 Cluster 화면](docs/img/cluster.png)
 
-![노드 화면에서 본 TaskManager의 log](docs/img/node-log.png)
+![노드 화면에서 실패를 검색한 JobManager의 log](docs/img/node-log.png)
 
 노드 화면의 Metrics 탭은 heap, metaspace, managed, direct, network 메모리와 garbage collection, CPU,
 thread, 열린 파일 수를 보여 주고 갱신 주기마다 다시 읽습니다. 주요 값은 sparkline으로도 나옵니다. JobManager에는 탭이 두 개 더 있습니다.
@@ -200,7 +204,7 @@ Config는 시작할 때 받은 설정이고, Env는 JVM 버전, 옵션, classpat
 
 진단은 flinktop이 읽은 수치에 정해진 규칙을 적용한 결과입니다. 수치가 같으면 답도 항상 같습니다.
 
-![Diagnosis 절: 병목과 그 때문에 실패하는 체크포인트](docs/img/diagnosis.png)
+![Diagnosis 절: 병목과 그 때문에 실패하는 체크포인트](docs/img/diagnosis.ko.png)
 
 **Analysis 화면**은 모든 job과 노드의 문제를 심각한 순서로 보여 줍니다. 문제를 선택하면 job에 어떤
 영향이 있는지, 무엇을 먼저 할지, 근거는 무엇인지, Flink에서는 뭐라고 부르는지 나옵니다. `Enter`를
@@ -221,6 +225,8 @@ Analysis 화면에서 `a`를 누르면 선택한 문제의 원인을 더 깊이 
 | job이 실패하거나 TaskManager가 사라지거나 응답하지 않음 | 문제가 생기기 전 2분 동안의 JobManager와 그 TaskManager 로그. 응답이 없는 동안의 로그도 봅니다. |
 | 체크포인트 실패 | JobManager 로그. Flink 화면에 나오지 않는 이유가 여기에 있습니다. |
 | vertex가 데이터를 제때 처리하지 못함 | 가장 바쁜 subtask의 thread가 하는 일. 1~2초 동안 5번 봅니다. |
+
+![원인을 찾은 결과: vertex가 job 코드의 어느 줄에서 기다리는지 표시](docs/img/investigation.png)
 
 단계마다 진행 상황을 보여 주고, 크기를 알면 막대도 나옵니다. `Esc`를 누르면 멈추고 그때까지 찾은 것은
 1분 동안 남기며, `a`를 다시 누르면 새로 찾습니다. Flink는 로그의 일부만 주지 않으므로 매번 로그 전체를 읽고,

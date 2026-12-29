@@ -15,6 +15,9 @@ Flink 1.20은 `conf/flink-conf.yaml`이 있으면 그 파일만 읽으므로, �
 
 0. 어디를 볼지 모르겠다면 `Tab`을 눌러 **Analysis** 화면을 엽니다. 문제를 심각한 순서로 보여 주고
    무엇을 먼저 할지 알려 주며, `a`를 누르면 로그와 thread에서 원인을 찾습니다. 아래는 직접 살펴볼 때의 순서입니다.
+
+   ![Analysis: 심각한 순서로 나온 문제와, 선택한 문제에서 먼저 할 일](docs/img/analysis.ko.png)
+
 1. 헤더 줄을 읽습니다. `slots N/M free`로 병렬도를 늘릴 여유가 있는지 알 수 있고, job 개수로
    실패한 job이 있는지 바로 보입니다.
 2. Jobs 화면에서 DIAG부터 봅니다. `●`가 붙은 job에 문제가 있습니다. 그다음 STATE를 봅니다.
@@ -49,6 +52,16 @@ job의 **Vertices** 절을 엽니다. 각 행은 job graph의 vertex 하나이�
 | source까지 BP가 높고 마지막 vertex의 BUSY가 높음 | sink가 병목입니다. 데이터베이스나 Kafka topic 같은 외부 시스템인 경우가 많습니다. | 외부 시스템부터 확인합니다. 외부 시스템이 쓰기를 더 받을 수 있을 때만 sink 병렬도를 높이는 효과가 있습니다. |
 | 모든 vertex의 BUSY와 BP가 낮은데 source의 OUT/s가 기대보다 낮음 | job이 한계가 아닙니다. source에 읽을 데이터가 없거나 느리게 읽고 있습니다. | source를 확인합니다. Kafka partition 수와 lag, 또는 앞단 producer를 봅니다. source partition보다 병렬도가 크면 남는 subtask는 놀게 됩니다. |
 | BUSY는 높은데 IN/s가 비슷한 vertex들보다 작음 | 데이터 쏠림일 가능성이 큽니다. BUSY는 가장 나쁜 subtask를 보여 주므로, 뜨거운 key 하나가 subtask 하나를 100%로 묶고 나머지는 놀 수 있습니다. | job에서 `5`를 눌러 Job 절을 열고 마지막 페이지 **Data Skew**를 봅니다. 가장 고르지 않은 vertex부터 나오고, 가장 바쁜 subtask의 레코드 수를 평균과 비교할 수 있습니다. 병렬도를 높여도 쏠림은 풀리지 않습니다. 패널이 **BackPressure**를 보여 줄 때까지 `]`를 눌러 subtask별 BUSY를 확인하고, job에서 key 분포를 고칩니다. |
+
+아래 화면에서는 2번 vertex가 병목입니다. 쉬지 않고 일하고 있고, 앞의 source가 기다립니다.
+
+![2번 vertex는 BUSY가 100%이고, 그 앞 1번 vertex는 BP가 높은 모습](docs/img/job-running.png)
+
+병목이 무엇을 하느라 바쁜지 보려면 Analysis 화면에서 그 문제를 선택하고 `a`를 누릅니다. 가장
+바쁜 subtask의 thread가 계산 중인지, 외부 시스템 같은 것을 기다리는지 알려 주고, 찾을 수 있으면 코드의 줄도 보여
+줍니다.
+
+![결과: job 코드의 어느 줄에서 기다리는지 표시](docs/img/investigation.png)
 
 subtask 단위의 질문은 vertex 표 아래 패널이 답합니다. `[`와 `]`로 선택한 vertex의 탭을
 전환합니다.
@@ -97,6 +110,8 @@ unaligned 체크포인트 사용 여부, 허용 실패 횟수, 평균과 최대 
 - **ALIGN**은 나머지 입력의 barrier를 기다린 시간이고, **SYNC**와 **ASYNC**는 snapshot을 만들고
   저장한 시간입니다. ASYNC가 길고 SIZE가 크면 state 크기나 느린 저장소를 의심하세요.
 
+![실패한 체크포인트: 2번과 3번 vertex가 끝내 응답하지 않은 모습](docs/img/checkpoint.png)
+
 Flink는 최근 `web.checkpoints.history`개의 체크포인트만 보관하며 기본값은 10입니다. flinktop은 열어 둔
 체크포인트에서 이미 읽은 내용을 유지하지만, Flink가 지운 뒤에는 더 읽어 올 수 없습니다.
 
@@ -126,9 +141,13 @@ job의 **Exceptions** 절을 엽니다. 실패가 최신순으로 나오고, 각
 TaskManager도 함께 나옵니다. 행을 선택하면 전체 stack trace, failure label, 그리고 같은 시점에
 함께 실패한 다른 task가 노란색으로 나옵니다.
 
+![재시작할 때마다 반복되는 같은 실패와 stack trace](docs/img/exceptions.png)
+
 1. 첫 exception과 stack trace를 읽습니다. 근본 원인은 보통 맨 아래 마지막 `Caused by`에 있습니다.
 2. LOCATION을 확인합니다. 실패가 늘 같은 TaskManager에서 난다면 job보다 그 장비를 의심해야
-   합니다. Cluster 화면에서 그 TaskManager를 확인하세요.
+   합니다. Cluster 화면에서 그 TaskManager를 확인하세요. Adaptive Scheduler를 쓰면 어디서 실패했는지
+   Flink가 알려 주지 않을 수 있습니다. 그때는 TASK가 `(global failure)`, LOCATION이 `-`로 나오므로 stack
+   trace를 보고 판단합니다.
 3. 그 TaskManager의 **Log** 탭을 열고 `/`를 눌러 exception의 클래스 이름이나 `ERROR`를 검색하면,
    실패 직전에 무슨 일이 있었는지 볼 수 있습니다.
 

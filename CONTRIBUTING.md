@@ -55,6 +55,10 @@ clusters of its own too, and needs the same kind of host.
 JobManager with 100 TaskManagers, 100 jobs and a vertex of 1,000 subtasks. Run it with a release
 build after a change to what flinktop asks Flink for. It needs Linux and about 6 GB for docker.
 
+`tools/screenshots.py <flinktop binary for Linux> <Chrome>` takes the pictures of README and GUIDE
+again, with the made-up jobs of `tools/Demo.java`. Run it after a change to a screen they show, and look at
+each picture before you commit it.
+
 To try a change against a real cluster, start one with Docker:
 
 ```bash
