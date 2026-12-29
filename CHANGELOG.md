@@ -4,6 +4,20 @@ What changed for users in each release. Versions follow
 [Semantic Versioning](https://semver.org/); before 1.0, a minor release may change keys or
 options.
 
+## Unreleased
+
+### Changed
+
+- When a savepoint for stopping is there but the job is no longer seen, the report says that a
+  cluster in application mode shuts down with its job.
+
+### Fixed
+
+- What became of an action stays on screen when the JobManager goes down, and the job is gone or
+  was started again. The report disappeared just then.
+- A stop says when the tasks of the job have failed meanwhile. With the Adaptive Scheduler, Flink
+  1.20 and 2.0 go on saying that the job runs and stops until the savepoint times out.
+
 ## 0.12.0 - 2026-12-29
 
 ### Added

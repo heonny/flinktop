@@ -45,6 +45,14 @@ impl Report {
             Progress::Saved {
                 location,
                 job_state,
+            } if job_state == "unknown" => format!(
+                "saved, not seen to finish: the job, as it was, is no longer seen. A cluster in \
+                 application mode shuts down with it, but it may also have started again: \
+                 {location}"
+            ),
+            Progress::Saved {
+                location,
+                job_state,
             } => format!("saved, job is {job_state}, not seen to finish yet: {location}"),
             Progress::Waiting(why) => format!("not done yet: {why}"),
             Progress::Succeeded(result) => format!("succeeded: {result}"),
@@ -60,7 +68,7 @@ impl Report {
 }
 
 /// So that a line break in a job name cannot pass for a report of its own.
-fn one_line(text: &str) -> String {
+pub fn one_line(text: &str) -> String {
     text.replace(['\n', '\r'], " ")
 }
 
@@ -116,9 +124,10 @@ impl Desk {
     }
 
     /// The latest report, and before a cancel also that of the action beside it: it may
-    /// name the only savepoint there is.
-    pub fn shown_for(&self, target: &Target) -> [Option<&Report>; 2] {
-        let mut of_job = self.reports.iter().rev().filter(|r| r.target == *target);
+    /// name the only savepoint there is. By the id alone: when the JobManager goes down, the
+    /// job is gone or comes back with another start time, and that is when they matter most.
+    pub fn shown_for(&self, jid: &str) -> [Option<&Report>; 2] {
+        let mut of_job = self.reports.iter().rev().filter(|r| r.target.jid == jid);
         let latest = of_job.next();
         let beside = latest
             .filter(|latest| latest.action == Action::Cancel)
@@ -138,12 +147,12 @@ impl Desk {
     /// While an action on the job is not over, no other can start but a cancel. One of
     /// unknown outcome can only be sent again, under its own id. A cancel of unknown outcome
     /// locks nothing, or canceling again would be all that is left for a job that runs on.
-    /// Nor does a rescale that is unknown or waits, as only another one can take it back.
+    /// Nor does a rescale that is unknown or waits, as only another one can take it back. A
+    /// stop that waits locks all but a cancel.
     fn lock(&self, target: &Target) -> Lock {
         let is_unknown = |r: &Report| matches!(r.progress, Progress::Unknown(_));
         let locks = |r: &&Report| match r.progress {
-            Progress::Unknown(_) => r.action.has_id(),
-            Progress::Waiting(_) => false,
+            Progress::Unknown(_) | Progress::Waiting(_) => r.action.has_id(),
             _ => true,
         };
         if self
@@ -613,6 +622,17 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_stop_that_waits_can_only_be_canceled() {
+        let (mut desk, _) = desk(|| None);
+        desk.reports.push(Report {
+            action: Action::Stop,
+            ..report("1", Progress::Waiting("tasks have failed".into()))
+        });
+        desk.open(facts().target);
+        assert_eq!(desk.dialog.as_ref().unwrap().choices(), [Action::Cancel]);
+    }
+
     fn confirm_cancel(desk: &mut Desk) {
         let now = Instant::now();
         let later = now + Duration::from_secs(1);
@@ -721,7 +741,9 @@ mod tests {
 
         assert_eq!(desk.reports[0].action, Action::Savepoint);
         assert_eq!(desk.reports[1].action, Action::Cancel);
-        let shown = desk.shown_for(&facts().target).map(|r| r.unwrap().action);
+        let shown = desk
+            .shown_for(&facts().target.jid)
+            .map(|r| r.unwrap().action);
         assert_eq!(shown, [Action::Cancel, Action::Savepoint]);
         let requests = requests.lock().unwrap();
         let changes: Vec<_> = requests.iter().filter(|r| !r.starts_with("GET ")).collect();
@@ -833,10 +855,8 @@ mod tests {
         let mut restarted = facts().target;
         restarted.start_time += 1;
 
-        assert_eq!(desk.shown_for(&restarted).iter().flatten().count(), 0);
         let mut renamed = facts().target;
         renamed.name = "payments".into();
-        assert_eq!(desk.shown_for(&renamed).iter().flatten().count(), 0);
         desk.open(renamed);
         assert!(!desk.dialog.as_ref().unwrap().is_resend());
         desk.open(restarted);

@@ -621,7 +621,19 @@ impl Actions {
         let jid = &confirmed.target().jid;
         let path = status_path(confirmed.action(), jid, confirmed.trigger_id());
         match self.get(&path) {
-            Ok((200, body)) => self.outcome(confirmed.action(), confirmed.target(), &body),
+            Ok((200, body)) => match self.outcome(confirmed.action(), confirmed.target(), &body) {
+                Progress::Running
+                    if confirmed.action() == Action::Stop
+                        && self.has_only_failed_tasks(confirmed.target()) =>
+                {
+                    Progress::Waiting(
+                        "tasks have failed, and the job processes nothing until the \
+                         savepoint times out or the job is canceled"
+                            .into(),
+                    )
+                }
+                progress => progress,
+            },
             // Also the answer of a JobManager that took over and never heard of it.
             Ok((404, _)) if accepted => {
                 Progress::Unknown("Flink no longer knows this request".into())
@@ -630,6 +642,24 @@ impl Actions {
             Ok((status, _)) => Progress::Unknown(format!("Flink answered {status}")),
             Err(error) => Progress::Unknown(error),
         }
+    }
+
+    /// With the Adaptive Scheduler of Flink 1.20.0 and 2.0, a job that loses a TaskManager
+    /// while it stops goes on as RUNNING, and its savepoint as in progress, until
+    /// `execution.checkpointing.timeout`. Then the job starts again.
+    fn has_only_failed_tasks(&self, target: &Target) -> bool {
+        let job = self.read::<RunningJobAnswer>(&format!("/jobs/{}", target.jid));
+        job.is_ok_and(|job| {
+            let has = |status| job.vertices.iter().any(|v| v.status == status);
+            // A bounded source may have finished before.
+            let is_over =
+                |v: &VertexAnswer| matches!(v.status.as_str(), "FAILED" | "FINISHED" | "CANCELED");
+            job.name == target.name
+                && job.start_time == target.start_time
+                && job.state == "RUNNING"
+                && has("FAILED")
+                && job.vertices.iter().all(is_over)
+        })
     }
 
     /// A rescale has no id to ask about, only what the job may use and what it does.
@@ -2040,6 +2070,36 @@ pub(crate) mod tests {
         };
         // `serve` hangs up on the second question about the job.
         assert_eq!(seen[2], gone);
+    }
+
+    #[test]
+    fn a_stop_whose_tasks_have_failed_does_not_just_run() {
+        let ask = |job_state: &'static str, statuses: [&'static str; 2]| {
+            let (actions, _) = serve(move |request| {
+                let vertices = statuses.map(|status| {
+                    serde_json::json!({"id": "v", "name": "v", "parallelism": 1,
+                        "maxParallelism": 128, "status": status})
+                });
+                let body = if request.contains("/savepoints/") {
+                    serde_json::json!({"status": {"id": "IN_PROGRESS"}, "operation": null})
+                } else {
+                    serde_json::json!({"name": "orders", "state": job_state, "start-time": 7,
+                        "vertices": vertices})
+                };
+                Some((200, body.to_string()))
+            });
+            actions.ask(&Confirmed::for_test(Action::Stop, TRIGGER, false), true)
+        };
+        for statuses in [["FAILED", "FAILED"], ["FINISHED", "FAILED"]] {
+            assert!(matches!(ask("RUNNING", statuses), Progress::Waiting(_)));
+        }
+        for (job_state, statuses) in [
+            ("RUNNING", ["FAILED", "RUNNING"]),
+            ("RUNNING", ["FINISHED", "FINISHED"]),
+            ("RESTARTING", ["FAILED", "FAILED"]),
+        ] {
+            assert_eq!(ask(job_state, statuses), Progress::Running);
+        }
     }
 
     #[test]

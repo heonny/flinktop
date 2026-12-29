@@ -54,8 +54,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 
     frame.render_widget(header_line(app), header);
     let target = app.target();
-    let reports = match (&target, &app.desk) {
-        (Some(target), Some(desk)) => desk.shown_for(target),
+    let reports = match (&app.view, &app.desk) {
+        (View::JobDetail(watch), Some(desk)) => desk.shown_for(&watch.jid),
         _ => [None, None],
     };
     if app.started.is_some() || app.snapshot.is_none() {
@@ -65,7 +65,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
     let mut body = body;
     for report in reports.into_iter().flatten() {
-        let (report, rows) = actions::report(report, body.width);
+        let (report, rows) = actions::report(report, target.as_ref(), body.width);
         let area;
         [body, area] =
             Layout::vertical([Constraint::Fill(1), Constraint::Length(rows)]).areas(body);

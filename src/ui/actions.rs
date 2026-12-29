@@ -6,23 +6,24 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph, Widget, Wrap};
 
 use crate::actions::confirm::{Change, Dialog, Stage, changes};
-use crate::actions::desk::Report;
-use crate::actions::{Action, Checkpoint, Facts, Progress};
+use crate::actions::desk::{Report, one_line};
+use crate::actions::{Action, Checkpoint, Facts, Progress, Target};
 
 use super::{MUTED, ellipsize, format_duration, state_style};
 
 const WIDTH: u16 = 76;
 
 /// The report and the rows it takes: the end of a savepoint's path tells it from others. A
-/// long cause is cut, since the summary at the end has all of it.
-pub fn report(report: &Report, width: u16) -> (Paragraph<'static>, u16) {
+/// long cause is cut, since the summary at the end has all of it. `job` is the one on screen,
+/// `None` when it cannot be read.
+pub fn report(report: &Report, job: Option<&Target>, width: u16) -> (Paragraph<'static>, u16) {
     const MOST_ROWS: u16 = 4;
-    let paragraph = Paragraph::new(report_line(report)).wrap(Wrap { trim: false });
+    let paragraph = Paragraph::new(report_line(report, job)).wrap(Wrap { trim: false });
     let rows = wrapped_rows(&paragraph, width).unwrap_or(MOST_ROWS);
     (paragraph, rows.min(MOST_ROWS))
 }
 
-fn report_line(report: &Report) -> Line<'static> {
+fn report_line(report: &Report, job: Option<&Target>) -> Line<'static> {
     let color = match &report.progress {
         Progress::Succeeded(_) => Color::Green,
         Progress::Failed { .. } | Progress::Rejected { .. } => Color::Red,
@@ -32,7 +33,22 @@ fn report_line(report: &Report) -> Line<'static> {
         | Progress::Waiting(_)
         | Progress::Saved { .. } => Color::Yellow,
     };
-    Line::styled(format!(" {}", report.summary()), Style::new().fg(color))
+    let sent_to = &report.target;
+    let when = match job {
+        // In application mode, another job can have the same id.
+        Some(job) if job.name != sent_to.name => {
+            let name = crate::api::printable(&one_line(&sent_to.name));
+            format!("Sent to {name}, which had the same id: ")
+        }
+        Some(job) if job.start_time != sent_to.start_time => {
+            "Sent before this job was started again: ".to_owned()
+        }
+        _ => String::new(),
+    };
+    Line::styled(
+        format!(" {when}{}", report.summary()),
+        Style::new().fg(color),
+    )
 }
 
 /// Returns whether all of the dialog fit the area. If not, it shows only that: a question
@@ -811,7 +827,7 @@ mod tests {
     #[test]
     fn a_long_place_of_a_savepoint_is_shown_to_its_end() {
         let place = format!("s3://{}/savepoint-3f9a1c-0123456789ab", "a".repeat(70));
-        let (paragraph, rows) = report(&Report::for_test(Progress::Succeeded(place)), 80);
+        let (paragraph, rows) = report(&Report::for_test(Progress::Succeeded(place)), None, 80);
         let mut terminal = Terminal::new(TestBackend::new(80, rows)).unwrap();
         terminal
             .draw(|frame| frame.render_widget(paragraph, frame.area()))
@@ -820,7 +836,7 @@ mod tests {
         assert!(shown.contains("0123456789ab"), "{shown}");
 
         let endless = Progress::Unknown("why ".repeat(500));
-        assert_eq!(report(&Report::for_test(endless), 80).1, 4);
+        assert_eq!(report(&Report::for_test(endless), None, 80).1, 4);
     }
 
     #[test]
@@ -846,13 +862,33 @@ mod tests {
 
     #[test]
     fn an_unknown_outcome_does_not_look_like_a_failure() {
-        let unknown = report_line(&Report::for_test(Progress::Unknown(String::new())));
-        let failed = report_line(&Report::for_test(Progress::Failed {
+        let unknown = report_line(&Report::for_test(Progress::Unknown(String::new())), None);
+        let failure = Progress::Failed {
             cause: String::new(),
             job_state: String::new(),
-        }));
+        };
+        let failed = report_line(&Report::for_test(failure), None);
         assert_eq!(unknown.style.fg, Some(Color::Yellow));
         assert_eq!(failed.style.fg, Some(Color::Red));
+    }
+
+    #[test]
+    fn a_report_outlives_a_restart_of_the_job_and_says_so() {
+        let sent = Report::for_test(Progress::Unknown("gone".into()));
+        let mut restarted = sent.target.clone();
+        restarted.start_time += 1;
+        let text = |job| report_line(&sent, job).to_string();
+
+        assert!(text(Some(&restarted)).starts_with(" Sent before this job was started again: "));
+        let mut other = restarted.clone();
+        other.name = "payments".into();
+        let expected = format!(" Sent to {}, which had the same id: ", sent.target.name);
+        assert!(text(Some(&other)).starts_with(&expected));
+        assert!(text(Some(&sent.target)).starts_with(" checkpoint unknown"));
+        assert!(
+            text(None).starts_with(" checkpoint unknown"),
+            "the job is gone"
+        );
     }
 
     #[test]

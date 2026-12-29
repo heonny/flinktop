@@ -193,6 +193,11 @@ bad. flinktop says so soon after it starts, to someone who does not know Flink w
    mislead someone about the state of a job: a rescale over a running savepoint, a stop or
    rescale while the JobManager or a TaskManager goes down, and a cluster on Kubernetes that
    shuts down with its job behind a proxy.
+
+   Measured on 2026-12-29 with Flink 1.20.0, 2.0 and 2.3, on Kubernetes with 2.3 only. Two things
+   misled and are fixed: the report left the screen when the job was gone or started again, and a
+   stop on 1.20.0 and 2.0 went on as running after all tasks had failed. The
+   [design](docs/design/actions.ko.md) lists each case.
 3. **Large clusters are measured.** Time, memory and the load on the JobManager with 100 jobs,
    100 TaskManagers and a vertex of 1,000 subtasks. The only figures so far are for 30 jobs of
    4 vertices.

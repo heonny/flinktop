@@ -39,7 +39,15 @@ jar 업로드와 실행, jar 삭제, 클러스터 종료, savepoint 삭제, `dra
 | savepoint 경로 설정이 없음 | `400` | 요청하기 전에 알려 줄 수 있음 |
 | 중지할 때 job 상태 | 2.0과 2.3에서 경로가 나온 뒤에도 1~3초 동안 `RUNNING`으로 답한 뒤 `FINISHED` | 경로가 나온 뒤에도 job을 계속 확인 |
 | application mode에서 `NATIVE` 형식으로 중지 | 2.0과 2.3에서 경로를 한 번 답한 뒤 0.3초 안팎에 JobManager가 내려가 연결이 끊김 | 받은 경로를 잃지 않아야 함. `FINISHED`는 못 볼 수 있음 |
-| ZooKeeper HA에서 JobManager 재시작 | 2.3에서 이전 savepoint의 `triggerId` 조회가 `404`. job은 살아나지만 시작 시각이 바뀜 | flinktop은 다른 job으로 보아 잠금이 풀림. 보낸 기록은 종료할 때 나옴 |
+| ZooKeeper HA에서 JobManager 재시작 | 2.3에서 이전 savepoint의 `triggerId` 조회가 `404`. job은 살아나지만 시작 시각이 바뀜 | flinktop은 다른 job으로 보아 잠금이 풀림. 보낸 기록은 job이 다시 시작되기 전의 것이라고 밝히고 계속 보여 줌 |
+| 중지하는 도중에 JobManager가 죽음 | 1.20.0, 2.0, 2.3에서 HA가 있으면 job이 다시 `RUNNING`, 없으면 사라짐. 요청 번호는 `404`이고, `_metadata`가 없는 savepoint 폴더가 남음 | 결과는 `unknown`. job이 사라져도 결과를 화면에 남김 |
+| 중지하는 도중에 TaskManager가 죽음 | 1.20.0, 2.0, 2.3의 기본 scheduler와 2.3의 Adaptive Scheduler에서 중지가 실패하고 job이 재시작 | 실패로 표시 |
+| 같은 상황, 1.20.0과 2.0의 Adaptive Scheduler | task가 모두 `FAILED`인데 job은 `RUNNING`, savepoint는 `IN_PROGRESS`로 답함. checkpoint timeout을 40초로 두자 그때 실패하고 job이 다시 시작. 그 전에 cancel하면 `CANCELED` | "not done yet"으로 표시하고 이유를 알림. cancel만 제공 |
+| rescale을 요청한 직후 TaskManager가 죽음 | 1.20.0, 2.0, 2.3에서 새 병렬도로 다시 시작 | 성공으로 표시 |
+| rescale을 요청한 직후 JobManager가 죽음, HA 사용 | 1.20.0, 2.0, 2.3에서 새 병렬도로 살아나고 시작 시각이 바뀜 | 다른 job일 수 있으므로 `unknown`. 병렬도는 Vertices에서 보임 |
+| savepoint가 진행 중일 때 rescale | 1.20.0, 2.0, 2.3에서 savepoint가 먼저 끝나고 rescale도 성공 | 경고만 하고 막지 않음 |
+| savepoint를 요청한 뒤 다른 사람이 rescale | 2.0에서는 성공, 1.20.0과 2.3에서는 `Checkpoint Coordinator is suspending`으로 실패 | rescale이 savepoint를 깨뜨릴 수 있음 |
+| Kubernetes의 application mode에서 proxy를 거쳐 중지와 cancel | 2.3에서 클러스터가 1~2초 안에 사라지고 proxy가 `502`, 이어서 `404`로 답함 | savepoint 경로는 남김. cancel은 `unknown`이고 이유를 알림 |
 | `web.cancel.enable: false`에서 중지 요청 | 2.0과 2.3에서 그대로 중지됨 | cancel과 마찬가지로 flinktop이 지켜야 함 |
 | `CLAIM`으로 복원한 job의 원래 savepoint | 2.0과 2.3에서 중지하기 전, 실행 중에 이미 지워짐. `NO_CLAIM`이면 중지한 뒤에도 남음 | 중지의 확인 창에서 복원에 쓴 경로를 알림 |
 | `CLAIM`으로 복원한 직후 cancel | 2.0과 2.3에서 원래 savepoint가 지워짐. 첫 checkpoint가 끝났는지는 재지 않음 | cancel의 확인 창에서도 복원에 쓴 경로를 알림 |
@@ -241,6 +249,11 @@ flinktop의 읽기 전용은 실수를 막을 뿐 권한 통제가 아닙니다.
   두 조회에서 나온 vertex가 서로 다르면 rescale을 거절합니다.
 - 확인하는 사이 병렬도나 요구 값이 바뀌면 입력한 값을 지우고 처음부터 다시 입력받습니다.
 - cancel과 rescale에는 `triggerId`가 없으므로 확인 창과 종료할 때의 출력에도 나오지 않습니다.
+- 보낸 결과는 job ID만으로 찾아 job 화면에 보여 줍니다. JobManager가 죽어 job이 사라지거나 시작 시각이 바뀌었을 때
+  가장 필요하기 때문입니다. 시작 시각이 다르면 다시 시작되기 전에 보낸 것이라고, 이름이 다르면 어느 job에 보냈는지
+  앞에 적습니다. 잠금은 전처럼 이름과 시작 시각까지 같은 job에만 걸립니다.
+- 중지하는 중에 job이 `RUNNING`인데 실패한 task가 있고 실행 중인 task가 없으면 "not done yet"으로 표시하고, 그동안은
+  cancel만 받습니다.
 - application mode에서는 `CANCELED`를 보기 전에 클러스터가 내려가 `unknown`으로 남을 수 있습니다.
 - 메뉴는 checkpoint가 선택된 채로 열립니다. `unknown`을 다시 보낼 때는 처음 보낸 동작과 cancel만 나옵니다.
 - `--insecure`와 함께 쓰는 것을 막지 않고 SECURITY에서 경고합니다.
@@ -312,6 +325,13 @@ flinktop의 읽기 전용은 실수를 막을 뿐 권한 통제가 아닙니다.
 | R15 | `a_stop_has_succeeded_only_once_the_job_finished`, `a_stop_that_ends_otherwise_is_a_failure`, smoke의 "the job has finished" |
 | R16 | `the_place_of_the_savepoint_survives_a_cluster_that_shuts_down_with_the_job` |
 
+장애를 일으켜 보고 더한 것입니다.
+
+| 요구사항 | 확인 |
+|---|---|
+| R14 | `a_stop_that_waits_can_only_be_canceled` |
+| R16 | `a_stop_whose_tasks_have_failed_does_not_just_run`, `a_report_outlives_a_restart_of_the_job_and_says_so` |
+
 ### 4단계 대응표
 
 앞 단계와 달라지는 것만 적습니다.
@@ -349,16 +369,12 @@ flinktop의 읽기 전용은 실수를 막을 뿐 권한 통제가 아닙니다.
 ## 아직 확인하지 못한 것
 
 - 상태 조회가 3초 늦는 이유. `web.refresh-interval`의 기본값과 같아 REST cache로 추정합니다.
-- YARN과 Kubernetes에서 중지나 cancel 뒤 클러스터가 함께 내려갈 때의 응답. application mode는 Docker의
-  standalone으로만 쟀습니다. Kubernetes에서는 proxy가 `502`나 `503`을 답할 수도 있습니다.
-- 중지하는 도중에 JobManager가 재시작할 때의 동작. 재시작은 savepoint가 끝난 뒤에만 쟀습니다.
+- YARN에서 중지나 cancel 뒤 클러스터가 함께 내려갈 때의 응답.
 - 2.1과 2.2의 쓰기 동작. smoke가 보는 checkpoint와 savepoint의 결과 말고는 재지 않았습니다.
 - `CLAIM`으로 복원한 뒤 첫 checkpoint가 끝나기 전에 중지하거나 cancel하면 원래 savepoint가 지워지는지. 두 확인 창 모두
   지워질 수 있다고 알리므로 결과가 어느 쪽이든 안내는 맞습니다.
 - 오래 걸리는 savepoint가 실제로 checkpoint 목록에서 밀려나는지. 가능하다고 보고 막았습니다.
 - 중지가 도중에 실패해 job이 `FAILED`가 되는 조건
-- 진행 중인 savepoint가 rescale의 재시작으로 실패하는지. 실패할 수 있다고만 알립니다.
-- 진행 중인 rescale 도중에 TaskManager나 JobManager가 내려갈 때의 동작.
 
 ## 정한 것
 
