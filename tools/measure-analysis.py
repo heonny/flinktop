@@ -151,7 +151,10 @@ def compile_job(image, folder):
         run("docker", "cp", f"{folder}/lib", f"{jdk}:/lib-flink")
         run("docker", "cp", str(source), f"{jdk}:/Trouble.java")
         run("docker", "exec", jdk, "sh", "-ec",
-            "mkdir /out; javac -nowarn --release 11 -cp '/lib-flink/*' -d /out /Trouble.java; "
+            # Flink 1.x has these interfaces outside of `legacy`, and may run on Java 8.
+            "jar tf /lib-flink/flink-dist-*.jar | grep -q /source/legacy/SourceFunction "
+            "|| sed -i 's/\\.legacy\\././' /Trouble.java; "
+            "mkdir /out; javac -nowarn --release 8 -cp '/lib-flink/*' -d /out /Trouble.java; "
             "jar cfe /trouble.jar Trouble -C /out .")
         run("docker", "cp", f"{jdk}:/trouble.jar", folder)
     finally:

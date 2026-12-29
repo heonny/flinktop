@@ -9,7 +9,8 @@ full key list are in the [README](README.md).
 
 Unless you start it with `--allow-actions`, flinktop only reads. Every change of a setting below
 is made in Flink itself: in the job's code, or in `conf/config.yaml` on the cluster, which needs a
-restart of the processes it applies to.
+restart of the processes it applies to. Flink 1.20 reads `conf/flink-conf.yaml` instead if that
+file exists.
 Change one setting at a time, then watch the same screen again to see whether it helped.
 
 ## Start here: a 30-second check

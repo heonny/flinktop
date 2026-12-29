@@ -31,7 +31,7 @@ goes from the symptom to the cause.
 
 ## Requirements
 
-- Flink 2.0 or later. Tested against 2.0.0, 2.2.1 and 2.3.1.
+- Flink 1.20 or later. Tested against 1.20.0, 2.0.0, 2.2.1 and 2.3.1.
 - Access to the JobManager's REST endpoint, over HTTP or [HTTPS](#https). User names and
   passwords, as a proxy in front of Flink may ask for, are not supported.
 

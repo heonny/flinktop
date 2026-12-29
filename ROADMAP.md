@@ -132,7 +132,8 @@ later as the last page of the Job section.
 - HTTPS for clusters with `security.ssl.rest.enabled`, through rustls, so the musl binary
   stays static. Also with client certificates.
 - A message for the features a cluster has disabled, instead of an error.
-- CI opens every screen against Flink 2.0, 2.1, 2.2 and 2.3, and against 2.3 over HTTPS.
+- CI opens every screen against Flink 1.20, 2.0, 2.1, 2.2 and 2.3, and against 2.3 over
+  HTTPS.
 
 ## Actions that change a cluster
 
@@ -182,12 +183,12 @@ bad. flinktop says so soon after it starts, to someone who does not know Flink w
    within 10 seconds of the start if Flink knows of it already, else within the time to confirm
    it. People who are no Flink experts can say from that view what is wrong and what they would do.
 
-   Measured on 2026-12-29 with Flink 2.0 and 2.3 for 19 kinds of problem: what Flink knew already
-   showed within about 1 second, a bottleneck after 23 to 25, a silent TaskManager after 31, and a
-   full heap after 67. For a job that has just started it can take about 20 seconds longer, until
-   Flink has its first metrics. A TaskManager that runs out of metaspace can go down before it
-   reports why; then the job shows a lost TaskManager. Still open: whether people who are no
-   experts understand it. `tools/measure-analysis.py` repeats the measurements.
+   Measured on 2026-12-29 with Flink 1.20.0, 2.0 and 2.3 for 19 kinds of problem: what Flink knew
+   already showed within about 1 second, a bottleneck after 23 to 25, a silent TaskManager after 28
+   to 31, and a full heap after 63 to 71. For a job that has just started it can take about 20
+   seconds longer, until Flink has its first metrics. A TaskManager that runs out of metaspace can
+   go down before it reports why; then the job shows a lost TaskManager. Still open: whether people
+   who are no experts understand it. `tools/measure-analysis.py` repeats the measurements.
 2. **Failures of actions are measured.** What the design still lists as not checked and can
    mislead someone about the state of a job: a rescale over a running savepoint, a stop or
    rescale while the JobManager or a TaskManager goes down, and a cluster on Kubernetes that

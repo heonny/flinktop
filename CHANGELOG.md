@@ -6,11 +6,20 @@ options.
 
 ## Unreleased
 
+### Added
+
+- Flink 1.20 is supported.
+
 ### Changed
 
 - For checkpoints that failed without timing out, and for a job that failed over them, Analysis now
   says first to look for the reason in the log with `a`, as Flink's own message often leaves it out.
 - For a TaskManager that disappeared, it says first to find out whether that was on purpose.
+
+### Fixed
+
+- A state backend set by its old name `state.backend` is no longer shown as missing from the
+  cluster's configuration, nor suggested again.
 
 ## 0.11.0 - 2026-12-28
 

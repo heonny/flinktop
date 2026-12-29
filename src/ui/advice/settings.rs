@@ -5,6 +5,8 @@ use crate::api::{CheckpointConfig, ClusterConfig, TaskManager};
 use crate::ui::{format_bytes, format_millis};
 
 const STATE_BACKEND: &str = "state.backend.type";
+/// Flink still reads the name this option had before.
+const OLD_STATE_BACKEND: &str = "state.backend";
 
 pub struct Setting {
     /// `None` for advice that no Flink option covers.
@@ -50,10 +52,7 @@ impl Setting {
         self.option == Some(STATE_BACKEND)
             && current
                 .job_value(STATE_BACKEND)
-                .or_else(|| {
-                    let options = current.cluster?.options.as_ref()?;
-                    options.get(STATE_BACKEND).cloned()
-                })
+                .or_else(|| current.configured(STATE_BACKEND)?.cloned())
                 .is_some_and(|backend| keeps_state_on_disk(&backend))
     }
 
@@ -78,8 +77,7 @@ impl Current<'_> {
                 Lang::Ko => format!("현재 {value}"),
             };
         }
-        let options = self.cluster.and_then(|cluster| cluster.options.as_ref());
-        let configured = match options.map(|options| options.get(option)) {
+        let configured = match self.configured(option) {
             Some(Some(value)) => match lang {
                 Lang::En => format!("cluster config {}", readable(value)),
                 Lang::Ko => format!("클러스터 설정 {}", readable(value)),
@@ -100,6 +98,13 @@ impl Current<'_> {
             },
             None => configured,
         }
+    }
+
+    /// `None` while the configuration is unknown, `Some(None)` where it leaves the option out.
+    fn configured(&self, option: &str) -> Option<Option<&String>> {
+        let options = self.cluster?.options.as_ref()?;
+        let old = || (option == STATE_BACKEND).then(|| options.get(OLD_STATE_BACKEND))?;
+        Some(options.get(option).or_else(old))
     }
 
     fn job_value(&self, option: &str) -> Option<String> {
@@ -281,6 +286,22 @@ mod tests {
         assert!(
             !is_applied(None, None),
             "unknown, so still worth suggesting"
+        );
+    }
+
+    #[test]
+    fn a_state_backend_set_by_its_old_name_counts() {
+        let cluster = ClusterConfig::new([(OLD_STATE_BACKEND, "rocksdb")]);
+        let current = Current {
+            cluster: Some(&cluster),
+            job: None,
+            taskmanagers: &[],
+        };
+
+        assert!(option(STATE_BACKEND, "").is_applied(current));
+        assert_eq!(
+            text(STATE_BACKEND, current),
+            "state.backend.type [cluster config rocksdb]"
         );
     }
 

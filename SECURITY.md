@@ -19,7 +19,7 @@ to reproduce it.
   typed confirmation. That protects against mistakes, not against people: whoever reaches
   the REST API can send the same requests without flinktop. Restrict who reaches it, for
   example with `security.ssl.rest.authentication-enabled`. Flink's `web.cancel.enable:
-  false` is no protection either; Flink 2.0 and 2.3 still cancel a job on request.
+  false` is no protection either; Flink 1.20, 2.0 and 2.3 still cancel a job on request.
 - Do not combine `--allow-actions` with `--insecure` on a network you do not trust. Someone
   in between could show you another job than the one the request reaches.
 - Over `http://`, whatever it reads, such as logs, crosses the network in clear text. Use

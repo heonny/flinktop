@@ -32,7 +32,7 @@ cargo test --locked
 ```
 
 CI runs the same commands on every pull request, with the tests on Linux, macOS and Windows,
-and a build with Rust 1.88. It also opens every screen against Flink 2.0 to 2.3. With Docker
+and a build with Rust 1.88. It also opens every screen against Flink 1.20 to 2.3. With Docker
 and tmux you can do the same:
 
 ```bash
@@ -85,8 +85,8 @@ docker rm -f flinktop-jobmanager flinktop-taskmanager
 - **Keep the languages together.** Advice exists in English and Korean in the code, and in
   `GUIDE.md` and `GUIDE.ko.md`. Change all of them in one pull request, and likewise
   `README.md` and `README.ko.md`. If you do not write Korean, say so in the pull request.
-- **Check option names.** Verify a Flink option against the documentation of Flink 2.x before
-  suggesting it.
+- **Check option names.** Verify a Flink option against the documentation of Flink 1.20 and
+  2.x before suggesting it.
 - **Record user-visible changes** in `CHANGELOG.md`.
 
 Commit messages start with a type, such as `feat: add ...`, `fix:`, `docs:`, `refactor:`,
