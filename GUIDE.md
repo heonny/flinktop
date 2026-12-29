@@ -80,7 +80,7 @@ its tabs for the selected vertex:
 | Watermarks | Whether event time advances. A subtask is marked when it has the lowest watermark, or none while the others have one; it holds back whatever reads from this vertex. A source has no input watermark, so its tab is empty. |
 | Accumulators | User accumulators, for the vertex and per subtask. |
 | Timeline | When each subtask entered each state, as a bar, and how long it took from CREATED to RUNNING. |
-| Metrics | How a metric moves over time, such as `pendingRecords`, how far a Kafka source is behind. Press `/` to choose metrics by name. MAX is the highest subtask, SUM all of them. |
+| Metrics | How a metric moves over time, such as `pendingRecords`, how far a Kafka source is behind. Press `/` to choose metrics by name. Metrics that your job registers are found by their own name or their operator's. MAX is the highest subtask, SUM all of them. SUM is `-` where the name speaks of something that does not add up, such as a time, a share or a `...Rate`. Counts per second are summed. |
 | FlameGraph | Which code keeps a busy vertex busy. Follow the widest bars down to the bold rows, which are your own code. |
 
 Before raising parallelism, check two limits that flinktop shows:

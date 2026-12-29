@@ -4,6 +4,13 @@ What changed for users in each release. Versions follow
 [Semantic Versioning](https://semver.org/); before 1.0, a minor release may change keys,
 options and whatever else README lists as stable from then on.
 
+## Unreleased
+
+### Fixed
+
+- The Metrics tab of a vertex shows the sum over all subtasks for counters that a job registers
+  itself. It showed only the value of the highest subtask, which is easily read as the total.
+
 ## 0.14.0 - 2026-12-29
 
 ### Added

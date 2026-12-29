@@ -2016,7 +2016,7 @@ mod tests {
             let metric = api::VertexMetric {
                 name: "busy".into(),
                 max: Some(1.0),
-                sum: None,
+                sum: Some(1.0),
             };
             job.panel = Some(api::LoadedPanel {
                 watch: PanelWatch {

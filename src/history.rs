@@ -69,7 +69,7 @@ mod tests {
                 .map(|name| VertexMetric {
                     name: (*name).to_owned(),
                     max: Some(value),
-                    sum: None,
+                    sum: Some(value),
                 })
                 .collect(),
             ..VertexMetrics::default()
