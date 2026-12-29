@@ -8,6 +8,7 @@ options and whatever else README lists as stable from then on.
 
 ### Added
 
+- The version stands at the right end of the bottom line, where the keys leave room for it.
 - README says what stays stable from 1.0.0 on: options, keys, exit codes and Flink versions.
 
 ### Fixed

@@ -74,7 +74,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if let View::Node(view) = &mut app.view {
         let config = app.snapshot.as_ref().and_then(loaded_config);
         node::render(frame, body, view, Clock::of(config));
-        frame.render_widget(status_line(app), status);
+        render_status(frame, status, status_line(app));
         return;
     }
     match (&app.view, &app.snapshot) {
@@ -130,7 +130,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                     app.lang,
                     &mut app.panel_scroll,
                 );
-                frame.render_widget(status_line(app), status);
+                render_status(frame, status, status_line(app));
                 return;
             }
             analysis::render(
@@ -173,7 +173,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     {
         desk.is_dialog_complete = actions::render(frame, body, dialog, &app.url);
     }
-    frame.render_widget(status_line(app), status);
+    render_status(frame, status, status_line(app));
 }
 
 fn loaded_config(snapshot: &Snapshot) -> Option<&ClusterConfig> {
@@ -666,6 +666,16 @@ fn ellipsize(span: Span<'_>, width: usize) -> Span<'_> {
     Span::styled(format!("{}…", &span.content[..end]), span.style)
 }
 
+/// The version gives way where there is no room, as the keys and errors are needed more.
+fn render_status(frame: &mut Frame, area: Rect, line: Line) {
+    const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"), " ");
+    let has_room = line.width() + VERSION.len() <= area.width.into();
+    frame.render_widget(line, area);
+    if has_room {
+        frame.render_widget(Line::from(VERSION.fg(MUTED)).right_aligned(), area);
+    }
+}
+
 fn status_line(app: &App) -> Line<'_> {
     if app.desk.as_ref().is_some_and(|desk| desk.is_quitting) {
         let text = " An action is not over; quitting does not stop it. q again to quit ";
@@ -843,9 +853,28 @@ fn format_duration(ms: i64) -> String {
 mod tests {
     use super::{
         Scroll, clamp_scroll, ellipsize, format_bytes, format_count, format_duration,
-        format_millis, format_rate, progress_bar, sparkline,
+        format_millis, format_rate, progress_bar, render_status, sparkline,
     };
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
     use ratatui::text::Span;
+
+    #[test]
+    fn the_version_never_covers_the_keys() {
+        let version = concat!("v", env!("CARGO_PKG_VERSION"), " ");
+        let keys = " q quit ";
+        let shown = |width| {
+            let mut terminal = Terminal::new(TestBackend::new(width as u16, 1)).unwrap();
+            terminal
+                .draw(|frame| render_status(frame, frame.area(), keys.into()))
+                .unwrap();
+            terminal.backend().to_string()
+        };
+        let fits = keys.len() + version.len();
+        assert!(shown(fits).contains(&format!("{keys}{version}")));
+        assert!(shown(fits - 1).contains(keys));
+        assert!(!shown(fits - 1).contains('v'));
+    }
 
     #[test]
     fn a_page_is_as_high_as_the_panel() {
