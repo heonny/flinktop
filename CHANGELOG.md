@@ -4,6 +4,14 @@ What changed for users in each release. Versions follow
 [Semantic Versioning](https://semver.org/); before 1.0, a minor release may change keys or
 options.
 
+## Unreleased
+
+### Changed
+
+- For checkpoints that failed without timing out, and for a job that failed over them, Analysis now
+  says first to look for the reason in the log with `a`, as Flink's own message often leaves it out.
+- For a TaskManager that disappeared, it says first to find out whether that was on purpose.
+
 ## 0.11.0 - 2026-12-28
 
 ### Added

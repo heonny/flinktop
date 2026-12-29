@@ -72,7 +72,7 @@ pub fn advice(finding: &NodeFinding, lang: Lang) -> Advice {
                     headline: format!("A TaskManager disappeared: {id}"),
                     evidence: vec![format!("Noticed {ago} ago")],
                     actions: strings(&[
-                        "Nothing to do if someone stopped it on purpose.",
+                        "Find out whether it was stopped on purpose, by a person, a deployment or an autoscaler. If it was, there is nothing to repair.",
                         "Otherwise search the JobManager's Log for its id, and read its own output with docker logs or kubectl logs.",
                         "Without an OutOfMemoryError there, check whether the system killed it for its memory: dmesg, or OOMKilled in kubectl describe pod.",
                     ]),
@@ -91,7 +91,7 @@ pub fn advice(finding: &NodeFinding, lang: Lang) -> Advice {
                     headline: format!("TaskManager가 사라졌습니다: {id}"),
                     evidence: vec![format!("{ago} 전에 확인")],
                     actions: strings(&[
-                        "일부러 멈춘 것이라면 할 일이 없습니다.",
+                        "사람이나 배포 작업, autoscaler가 일부러 멈췄는지 확인합니다. 그렇다면 고칠 것은 없습니다.",
                         "아니라면 JobManager의 Log에서 이 id를 검색하고, docker logs나 kubectl logs로 TaskManager의 출력을 읽습니다.",
                         "거기에 OutOfMemoryError가 없으면 시스템이 메모리 때문에 죽였는지 확인합니다. dmesg나 kubectl describe pod의 OOMKilled를 봅니다.",
                     ]),

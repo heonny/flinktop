@@ -3,7 +3,9 @@
 use super::{Advice, advice, labels, node_advice};
 use crate::Lang;
 use crate::analysis::{Item, JobProblem, Origin};
-use crate::diagnosis::{Bottleneck, CheckpointsFailing, Failure, Finding, NodeProblem};
+use crate::diagnosis::{
+    Bottleneck, CheckpointsFailing, Failure, FailureCause, Finding, NodeProblem,
+};
 
 pub struct Plain {
     pub what: String,
@@ -90,9 +92,40 @@ pub fn plain(item: &Item, lang: Lang) -> Plain {
     Plain {
         what,
         impact,
-        first_step: advice.actions.into_iter().next(),
+        first_step: match reason_is_only_logged(&item.origin) {
+            true => Some(search_first(lang).into()),
+            false => advice.actions.into_iter().next(),
+        },
         evidence: advice.evidence,
         term,
+    }
+}
+
+/// Of a checkpoint that failed on its storage, Flink's REST API says no more than "Failure to
+/// finalize checkpoint." (seen on 2.0 and 2.3). A failure that names its reason is not told
+/// apart from that; its message is still shown as evidence.
+fn reason_is_only_logged(origin: &Origin) -> bool {
+    match origin {
+        Origin::Job {
+            problem: JobProblem::Found(finding),
+            ..
+        } => match finding {
+            Finding::CheckpointsFailing(failing) => !failing.timed_out,
+            Finding::Failure(failure) => failure.cause == FailureCause::CheckpointFailures,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn search_first(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => {
+            "Press the a key to look for the reason in the log. Flink's own pages often leave it out."
+        }
+        Lang::Ko => {
+            "a를 눌러 로그에서 이유를 찾습니다. Flink 화면에는 이유가 나오지 않을 때가 많습니다."
+        }
     }
 }
 
@@ -259,7 +292,7 @@ mod tests {
     #[test]
     fn only_a_running_job_is_said_to_run_again() {
         let older = Failure {
-            cause: crate::diagnosis::FailureCause::ExternalSystem,
+            cause: FailureCause::ExternalSystem,
             count: 1,
             repeating: false,
             job_is_down: false,
@@ -274,5 +307,38 @@ mod tests {
         assert!(after_failure(&older, "RUNNING", Lang::En).starts_with("It runs again"));
         assert!(after_failure(&older, "RESTARTING", Lang::En).contains("nothing until"));
         assert_eq!(after_failure(&older, "FAILED", Lang::En), stopped(Lang::En));
+    }
+
+    #[test]
+    fn a_checkpoint_that_failed_without_a_reason_points_to_the_log() {
+        let first_step = |timed_out| {
+            let failing = CheckpointsFailing {
+                at: 0,
+                failed: 1,
+                finished: 1,
+                latest_failed: true,
+                timed_out,
+                message: None,
+                timeout_ms: 600_000,
+                unaligned_is_an_option: false,
+                bottleneck: None,
+            };
+            let item = Item {
+                origin: Origin::Job {
+                    jid: "j".into(),
+                    name: "job".into(),
+                    state: "RUNNING".into(),
+                    problem: JobProblem::Found(Finding::CheckpointsFailing(failing)),
+                },
+                severity: crate::diagnosis::Severity::Critical,
+                wait: None,
+            };
+            plain(&item, Lang::En).first_step.unwrap()
+        };
+        assert!(first_step(false).starts_with("Press the a key"));
+        assert!(
+            !first_step(true).starts_with("Press the a key"),
+            "Flink says that one"
+        );
     }
 }
