@@ -212,6 +212,9 @@ bad. flinktop says so soon after it starts, to someone who does not know Flink w
 5. **What stays stable is written down.** From 1.0.0 on, options, keys and exit codes change only
    in a major release. README says which Flink versions are supported, and when one is dropped.
 
+   Written on 2026-12-29, in README under [What stays stable](README.md#what-stays-stable). It
+   takes effect with 1.0.0.
+
 In that order: the first three may change how flinktop behaves, which the use on real clusters
 should then cover.
 

@@ -14,7 +14,7 @@ It is built for on-site maintenance where the JobManager's web port cannot be re
 your laptop: SSH into a cluster node and run `flinktop` there. It is a single binary that
 reads the same REST API as the Web Dashboard. It only reads and never changes the cluster,
 unless you start it with [`--allow-actions`](#actions). It connects to nothing but the
-address you give it.
+address you give it, or where that redirects, through a proxy if the environment sets one.
 
 - **Jobs:** vertices with busy time, back pressure and throughput, per-subtask details,
   checkpoints and exceptions
@@ -31,7 +31,7 @@ goes from the symptom to the cause.
 
 ## Requirements
 
-- Flink 1.20 or later. Tested against 1.20.0, 2.0.0, 2.2.1 and 2.3.1.
+- Flink 1.20 or later. CI opens every screen against 1.20, 2.0, 2.1, 2.2 and 2.3.
 - Access to the JobManager's REST endpoint, over HTTP or [HTTPS](#https). User names and
   passwords, as a proxy in front of Flink may ask for, are not supported.
 
@@ -69,6 +69,11 @@ flinktop                                  # http://localhost:8081, refresh every
 flinktop --url http://jobmanager:8081 --interval 5
 flinktop --lang ko                        # the diagnosis in Korean
 ```
+
+`-u` and `-i` are short for `--url` and `--interval`. `flinktop --help` lists all options.
+
+flinktop reads through the proxy that `ALL_PROXY`, `HTTPS_PROXY` or `HTTP_PROXY` names, also from
+`localhost`, except for the hosts in `NO_PROXY`.
 
 ### HTTPS
 
@@ -143,22 +148,26 @@ it stays `unknown`.
 
 | Key | Action |
 |---|---|
-| `j` / `↓`, `k` / `↑` | Move selection |
+| `j` / `↓`, `k` / `↑` | Move selection, or scroll a text by a line |
 | `Enter` / `l` / `→` | Open the selected job, problem, checkpoint, node or log file |
 | `a` | In the Analysis view, look for the cause of the selected problem |
 | `Tab` | Switch between the Jobs, Cluster and Analysis views, a job's sections, or a node's tabs |
 | `Shift+Tab` | Go to the previous view, or the previous section of a job |
 | `1` to `7` | Jump to a job's section or a node's tab by number |
 | `[` / `]` | Switch the tab of the panel under the vertex table, or the page of the Checkpoints and Job sections |
-| `PageUp` / `PageDown` | Scroll the panel under a table, the Diagnosis section, or a page of text |
-| `g` / `G` | Jump to the top or the end of a node's text |
+| `PageUp` / `PageDown` | Scroll the panel under a table, the Diagnosis section, or a page of text; in a node's text, `Space` goes down a page too |
+| `g` / `Home`, `G` / `End` | Jump to the top or the end of a node's text |
 | `/`, `n` / `N` | Search a node's text, ignoring the case of ASCII letters, then go to the next or previous match |
 | `/`, `m` | In the vertex panel: filter the Metrics tab by name, and change the mode of the FlameGraph tab |
 | `x` | In a job, with `--allow-actions`: open the actions |
 | `f` | Follow a log: reload it every refresh interval and stay at its end |
-| `Esc` / `h` / `←` | Back one level; quits from the job list |
+| `Esc` / `h` / `←` / `Backspace` | Back one level. `Esc` first ends a search or an investigation, and quits from the job list |
 | `r` | Refresh now, including data that is otherwise reused for some seconds; in a node view, reload the open tab |
-| `q` | Quit |
+| `q` | Quit; asks for a second press while an action is not over |
+| `Ctrl-C` | Quit at once, from anywhere |
+
+While you type a filter, a search or an answer to the actions dialog, letters are text, and `Esc`
+ends the typing or closes the dialog.
 
 Times are relative, such as `3m 04s ago`. Where there is room, the date and time follow in
 the cluster's time zone, as in Flink's logs; Flink tells only the current offset, so times from
@@ -276,6 +285,25 @@ flinktop checks each job at most every 10 seconds, only while the Jobs, Cluster 
 is open, and spends at most about a quarter of the time on it, apart from the first 3 seconds. One
 check takes a request per vertex and four more. It reads the nodes as often, in every view, with a
 request per TaskManager and two more. On a slow connection with many jobs, the column fills in over several refreshes.
+
+## What stays stable
+
+flinktop follows [Semantic Versioning](https://semver.org/). From 1.0.0 on, only a major release
+removes or changes one of these:
+
+- **Options:** their names, defaults and meaning.
+- **Keys:** what each key under [Keys](#keys) does.
+- **What it may do to a cluster:** without `--allow-actions` it only reads, and with it, it sends
+  nothing you have not confirmed.
+- **Exit codes:** `0` after you quit, also when Flink could not be reached; `1` when flinktop could
+  not start or an error ended it; `2` for a wrong option. Any other means a crash or a signal.
+- **Flink versions:** every version it supports, from 1.20 on. A new Flink version is added in a
+  minor release.
+
+A minor release may add options and keys. The text and layout of the screens, what is printed when
+you quit, and the thresholds and advice of the diagnosis can change in any release, so do not have
+a script read them. Until 1.0.0, a minor release may change anything here, and the
+[changelog](CHANGELOG.md) says so.
 
 ## Contributing
 

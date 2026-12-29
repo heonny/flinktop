@@ -14,7 +14,9 @@ to reproduce it.
 ## What flinktop does and does not protect
 
 - Without `--allow-actions` it sends only HTTP GET requests. It connects only to the address
-  given with `--url`, and writes no files.
+  given with `--url`, or where that redirects, and writes no files. It reads through a proxy set
+  in the environment, as with `HTTPS_PROXY`; requests that change the cluster use neither proxy
+  nor redirect.
 - With `--allow-actions` it can also send requests that change the cluster, each after a
   typed confirmation. That protects against mistakes, not against people: whoever reaches
   the REST API can send the same requests without flinktop. Restrict who reaches it, for

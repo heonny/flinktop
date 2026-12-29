@@ -1,8 +1,19 @@
 # Changelog
 
 What changed for users in each release. Versions follow
-[Semantic Versioning](https://semver.org/); before 1.0, a minor release may change keys or
-options.
+[Semantic Versioning](https://semver.org/); before 1.0, a minor release may change keys,
+options and whatever else README lists as stable from then on.
+
+## Unreleased
+
+### Added
+
+- README says what stays stable from 1.0.0 on: options, keys, exit codes and Flink versions.
+
+### Fixed
+
+- Without a terminal, as under cron, flinktop says that it needs one and exits with 1. It crashed
+  with 101.
 
 ## 0.13.0 - 2026-12-29
 
