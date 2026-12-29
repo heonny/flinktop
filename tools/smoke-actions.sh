@@ -308,9 +308,14 @@ docker rm -f "$name-jobmanager" "$name-taskmanager" >/dev/null
 rm -f "${work:?}/port"
 start_cluster 'jobmanager.scheduler: adaptive'
 tries=0
-until [ "$(state)" = RUNNING ]; do
+# Its first checkpoint changes what the question says, and flinktop then asks again.
+until python3 -c 'import json, sys, urllib.request as u
+job = f"http://{sys.argv[1]}:8081/jobs/{sys.argv[2]}"
+read = lambda path: json.load(u.urlopen(job + path))
+sys.exit(read("")["state"] != "RUNNING" or not read("/checkpoints")["latest"]["completed"])' \
+    "$address" "$job"; do
     tries=$((tries + 1))
-    [ "$tries" -lt 60 ] || fail "the job does not run"
+    [ "$tries" -lt 60 ] || fail "the job took no checkpoint"
     sleep 0.5
 done
 start_flinktop --allow-actions
