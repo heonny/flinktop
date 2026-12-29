@@ -47,6 +47,10 @@ HTTPS.
 a cluster of its own and takes no address, so that it cannot act on a real one. It needs a
 host that reaches containers by address, as Linux does.
 
+`tools/measure-analysis.py <flinktop binary> flink:2.3` causes every kind of problem that Analysis
+names and measures how long that takes. Run it after a change to the diagnosis. It starts
+clusters of its own too, and needs the same kind of host.
+
 To try a change against a real cluster, start one with Docker:
 
 ```bash
