@@ -6,7 +6,7 @@ use ratatui::widgets::{Block, Paragraph};
 
 use super::advice::{plain, reason_text, thread_text};
 use super::diagnosis::{push_groups, wrap_words};
-use super::{MUTED, clamp_scroll, ellipsize, format_bytes, progress_bar};
+use super::{MUTED, Scroll, clamp_scroll, ellipsize, format_bytes, progress_bar};
 use crate::Lang;
 use crate::api::Node;
 use crate::investigation::log::{LogClue, Unusable};
@@ -19,7 +19,7 @@ pub fn render(
     area: Rect,
     investigation: &Investigation,
     lang: Lang,
-    scroll: &mut u16,
+    scroll: &mut Scroll,
 ) {
     let width = area.width.saturating_sub(2).into();
     let mut lines: Vec<Line> = vec![
@@ -42,7 +42,7 @@ pub fn render(
     if let Some(range) = clamp_scroll(scroll, rows, area.height.saturating_sub(2)) {
         block = block.title_bottom(Line::from(format!(" {range}")).right_aligned());
     }
-    let text = Paragraph::new(lines).scroll((*scroll, 0)).block(block);
+    let text = Paragraph::new(lines).scroll((scroll.top, 0)).block(block);
     frame.render_widget(text, area);
 }
 

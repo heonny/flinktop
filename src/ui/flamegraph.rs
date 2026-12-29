@@ -7,7 +7,7 @@ use ratatui::style::Stylize;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Wrap};
 
-use super::{MUTED, clamp_scroll, ellipsize, format_ago};
+use super::{MUTED, Scroll, clamp_scroll, ellipsize, format_ago};
 use crate::api::{FlameGraph, FlameMode, Frame};
 
 const BAR: usize = 10;
@@ -20,7 +20,7 @@ pub fn render(
     area: Rect,
     mut block: Block,
     (graph, mode): (&FlameGraph, FlameMode),
-    scroll: &mut u16,
+    scroll: &mut Scroll,
 ) {
     let (root, at) = match graph {
         FlameGraph::Sampled { root, at } => (root, *at),
@@ -54,7 +54,7 @@ pub fn render(
     if let Some(range) = clamp_scroll(scroll, count, inner.height) {
         block = block.title_bottom(Line::from(format!(" {range}")).right_aligned());
     }
-    let text = Paragraph::new(lines).scroll((*scroll, 0));
+    let text = Paragraph::new(lines).scroll((scroll.top, 0));
     screen.render_widget(text.block(block), area);
 }
 

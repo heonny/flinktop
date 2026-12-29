@@ -6,7 +6,6 @@ use ratatui::style::Stylize;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 
-use super::clock::Clock;
 use super::flamegraph;
 use super::metrics::{self, Filter};
 use super::{
@@ -14,6 +13,7 @@ use super::{
     format_bytes, format_count, format_duration, format_rate, panel_tabs, ratio_span, state_style,
     vertex_label,
 };
+use super::{Scroll, clock::Clock};
 use crate::api::{FlameMode, JobDetail, LoadedPanel, PanelData, PanelTab, Vertex, VertexTab};
 use crate::history::MetricHistory;
 
@@ -47,7 +47,7 @@ pub fn render_panel(
     vertex: Option<&Vertex>,
     view: PanelView,
     panel: Option<&LoadedPanel>,
-    scroll: &mut u16,
+    scroll: &mut Scroll,
 ) {
     let Some(vertex) = vertex else {
         frame.render_widget(Block::bordered(), area);
@@ -125,7 +125,7 @@ fn render_detail(
     area: Rect,
     mut block: Block,
     (detail, vertex, clock): (&JobDetail, &Vertex, Clock),
-    scroll: &mut u16,
+    scroll: &mut Scroll,
 ) {
     let rows = content_rows(detail, vertex);
     if let Some(range) = clamp_scroll(scroll, rows, area.height.saturating_sub(2)) {
@@ -142,7 +142,7 @@ fn render_detail(
         .into_iter()
         .map(|line| Line::from(ellipsize(Span::raw(line), usize::from(tree_area.width))))
         .collect();
-    let offset = (*scroll, 0);
+    let offset = (scroll.top, 0);
     frame.render_widget(Paragraph::new(tree).scroll(offset), tree_area);
     frame.render_widget(
         Paragraph::new(lifecycle_fields(detail, vertex, (clock, left.width.into()))).scroll(offset),

@@ -5,7 +5,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Row, Table, TableState};
 use unicode_width::UnicodeWidthChar;
 
-use super::clock::Clock;
+use super::{Scroll, clock::Clock};
 use super::{clamp_scroll, column_widths, fitted_row, format_ago, message};
 use crate::api::{ExceptionEntry, ExceptionHistory};
 
@@ -14,7 +14,7 @@ pub fn render(
     area: Rect,
     (history, clock): (&ExceptionHistory, Clock),
     selection: &mut TableState,
-    scroll: &mut u16,
+    scroll: &mut Scroll,
 ) {
     if history.entries.is_empty() {
         frame.render_widget(message("No exceptions recorded for this job."), area);
@@ -87,7 +87,7 @@ fn render_panel(
     area: Rect,
     selected: Option<(usize, &ExceptionEntry)>,
     clock: Clock,
-    scroll: &mut u16,
+    scroll: &mut Scroll,
 ) {
     let Some((row, entry)) = selected else {
         frame.render_widget(Block::bordered(), area);
@@ -139,7 +139,7 @@ fn render_panel(
         block = block.title_bottom(Line::from(format!(" {range}")).right_aligned());
     }
     frame.render_widget(
-        Paragraph::new(lines).scroll((*scroll, 0)).block(block),
+        Paragraph::new(lines).scroll((scroll.top, 0)).block(block),
         area,
     );
 }

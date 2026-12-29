@@ -210,7 +210,7 @@ fn render_job_detail(
     (diagnosis, config, lang): (Option<&Diagnosis>, Option<&ClusterConfig>, Lang),
     (vertex_view, checkpoint_tab): (vertex::PanelView, CheckpointTab),
     selection: &mut TableState,
-    panel_scroll: &mut u16,
+    panel_scroll: &mut Scroll,
 ) {
     let loaded = match &watched.loaded {
         Ok(loaded) => loaded,
@@ -353,7 +353,7 @@ fn render_vertices(
     (detail, diagnosis): (&JobDetail, Option<&Diagnosis>),
     (view, panel): (vertex::PanelView, Option<&LoadedPanel>),
     selection: &mut TableState,
-    panel_scroll: &mut u16,
+    panel_scroll: &mut Scroll,
 ) {
     let selected = selection
         .selected()
@@ -484,13 +484,33 @@ pub fn sparkline(values: &[f64], width: usize) -> String {
     shown.iter().map(level).collect()
 }
 
+/// The first row a panel shows, and how many fitted when it was last drawn.
+#[derive(Default)]
+pub struct Scroll {
+    pub top: u16,
+    visible: u16,
+}
+
+impl Scroll {
+    pub fn by(&mut self, rows: i16) {
+        self.top = self.top.saturating_add_signed(rows);
+    }
+
+    /// One row stays in sight.
+    pub fn page(&mut self, pages: i16) {
+        let page = self.visible.saturating_sub(1).max(1);
+        self.by(pages.saturating_mul(page.try_into().unwrap_or(i16::MAX)));
+    }
+}
+
 /// Clamps `scroll` so repeated PageDown presses cannot run past the end, and returns
 /// the title text saying which rows are on screen, or `None` when all of them fit.
-fn clamp_scroll(scroll: &mut u16, rows: u16, visible: u16) -> Option<String> {
+fn clamp_scroll(scroll: &mut Scroll, rows: u16, visible: u16) -> Option<String> {
     let max_scroll = rows.saturating_sub(visible);
-    *scroll = (*scroll).min(max_scroll);
-    let last = (*scroll + visible).min(rows);
-    (max_scroll > 0).then(|| format!("lines {}-{last} of {rows}, PgUp/PgDn ", *scroll + 1))
+    scroll.top = scroll.top.min(max_scroll);
+    scroll.visible = visible;
+    let last = (scroll.top + visible).min(rows);
+    (max_scroll > 0).then(|| format!("lines {}-{last} of {rows}, PgUp/PgDn ", scroll.top + 1))
 }
 
 fn ratio_span(ratio: Option<f64>, style: fn(f64) -> Style) -> Span<'static> {
@@ -822,10 +842,23 @@ fn format_duration(ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        ellipsize, format_bytes, format_count, format_duration, format_millis, format_rate,
-        progress_bar, sparkline,
+        Scroll, clamp_scroll, ellipsize, format_bytes, format_count, format_duration,
+        format_millis, format_rate, progress_bar, sparkline,
     };
     use ratatui::text::Span;
+
+    #[test]
+    fn a_page_is_as_high_as_the_panel() {
+        let mut scroll = Scroll::default();
+        clamp_scroll(&mut scroll, 1000, 40);
+        scroll.page(1);
+        assert_eq!(scroll.top, 39);
+        scroll.page(-2);
+        assert_eq!(scroll.top, 0);
+        (0..30).for_each(|_| scroll.page(1));
+        let range = clamp_scroll(&mut scroll, 1000, 40);
+        assert_eq!(range.unwrap(), "lines 961-1000 of 1000, PgUp/PgDn ");
+    }
 
     #[test]
     fn formats_duration_with_two_most_significant_units() {

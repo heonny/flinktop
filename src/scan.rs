@@ -1,15 +1,17 @@
 //! Reads what the diagnosis of all jobs and nodes needs, in the background.
 //!
 //! Every job costs a request per vertex and four more. On a fast network that is a few
-//! milliseconds, but at a 30 ms round trip 30 jobs of 4 vertices took 7.6 s, so this has
-//! threads of its own, where it cannot hold up the refresh of the open view.
+//! milliseconds, but at a 30 ms round trip 30 jobs of 4 vertices took 7.6 s one request after
+//! the other, so this has threads of its own, where it cannot hold up the refresh of the open
+//! view.
 
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::api::{Client, ClusterNodes, LoadedJob};
+use crate::api::{Client, ClusterNodes, LoadedJob, at_once};
 use crate::diagnosis::is_measured;
 
 /// Flink refreshes the metrics behind its REST API every 10 s by default.
@@ -69,39 +71,40 @@ impl Schedule {
         due
     }
 
-    /// Scans due jobs as the iterator is read, until the budget is used up.
+    /// Scans due jobs, several at the same time, until the budget is used up.
     fn round(
         &mut self,
         targets: Vec<ScanTarget>,
         budget: Duration,
-        scan: impl Fn(&str) -> Result<LoadedJob, String>,
-    ) -> impl Iterator<Item = JobScan> {
+        scan: impl Fn(&str) -> Result<LoadedJob, String> + Sync,
+        found: &Sender<JobScan>,
+    ) {
         let started = Instant::now();
-        let mut due = self.due(targets, started).into_iter();
-        let mut is_reachable = true;
-        std::iter::from_fn(move || {
-            // After a failure the next job would most likely wait for the same timeout.
-            if !is_reachable || started.elapsed() >= budget {
-                return None;
-            }
-            let target = due.next()?;
+        let due = self.due(targets, started).into_iter();
+        let schedule = Mutex::new(self);
+        let in_budget = due.take_while(|_| started.elapsed() < budget);
+        at_once(in_budget, |target| {
             let loaded = scan(&target.jid);
-            is_reachable = loaded.is_ok();
+            // After a failure the next job would most likely wait for the same timeout.
+            let is_reachable = loaded.is_ok();
             let is_final = target.state == "FAILED"
                 && loaded
                     .as_ref()
                     .is_ok_and(|job| matches!(job.exceptions, Some(Ok(_))));
-            // Once only: of some vertices Flink never reports the load. One that is down has none.
-            let lacked_metrics = !self.0.contains_key(&target.jid)
-                && loaded
-                    .as_ref()
-                    .is_ok_and(|job| job.detail.state == "RUNNING" && !is_measured(&job.detail));
-            self.record(target.clone(), is_final, Instant::now());
-            if let Some(scanned) = self.0.get_mut(&target.jid) {
-                scanned.lacked_metrics = lacked_metrics;
+            let is_unmeasured = loaded
+                .as_ref()
+                .is_ok_and(|job| job.detail.state == "RUNNING" && !is_measured(&job.detail));
+            if let Ok(mut schedule) = schedule.lock() {
+                // Once only: of some vertices Flink never reports the load. One that is down
+                // has none.
+                let lacked_metrics = is_unmeasured && !schedule.0.contains_key(&target.jid);
+                schedule.record(target.clone(), is_final, Instant::now());
+                if let Some(scanned) = schedule.0.get_mut(&target.jid) {
+                    scanned.lacked_metrics = lacked_metrics;
+                }
             }
-            Some(JobScan { target, loaded })
-        })
+            found.send(JobScan { target, loaded }).is_ok() && is_reachable
+        });
     }
 
     fn record(&mut self, target: ScanTarget, is_final: bool, at: Instant) {
@@ -132,11 +135,7 @@ pub fn spawn_scanner(
                 true => FIRST_ROUND,
                 false => interval / SHARE_OF_INTERVAL,
             };
-            for scan in schedule.round(targets, budget, |jid| client.scan_job(jid)) {
-                if scan_tx.send(scan).is_err() {
-                    return;
-                }
-            }
+            schedule.round(targets, budget, |jid| client.scan_job(jid), &scan_tx);
         }
     });
     (scan_rx, target_tx)
@@ -185,6 +184,9 @@ fn node_rest(rounds: u32, took: Duration) -> Duration {
 mod tests {
     use super::*;
     use crate::api::JobDetail;
+
+    /// More than are scanned at the same time.
+    const JOBS: usize = 20;
 
     fn target(jid: &str, state: &str) -> ScanTarget {
         ScanTarget {
@@ -238,8 +240,8 @@ mod tests {
             Ok(loaded)
         };
         let budget = Duration::from_secs(60);
-        assert_eq!(scanned(&mut schedule, budget, without_metrics).len(), 3);
-        assert_eq!(scanned(&mut schedule, budget, without_metrics).len(), 3);
+        assert_eq!(scanned(&mut schedule, budget, without_metrics).len(), JOBS);
+        assert_eq!(scanned(&mut schedule, budget, without_metrics).len(), JOBS);
         assert!(scanned(&mut schedule, budget, without_metrics).is_empty());
     }
 
@@ -254,13 +256,12 @@ mod tests {
     fn scanned(
         schedule: &mut Schedule,
         budget: Duration,
-        scan: impl Fn(&str) -> Result<LoadedJob, String>,
+        scan: impl Fn(&str) -> Result<LoadedJob, String> + Sync,
     ) -> Vec<String> {
-        let targets = ["a", "b", "c"].map(|jid| target(jid, "RUNNING")).to_vec();
-        schedule
-            .round(targets, budget, scan)
-            .map(|scan| scan.target.jid)
-            .collect()
+        let targets = (0..JOBS).map(|i| target(&i.to_string(), "RUNNING"));
+        let (found_tx, found) = mpsc::channel();
+        schedule.round(targets.collect(), budget, scan, &found_tx);
+        found.try_iter().map(|scan| scan.target.jid).collect()
     }
 
     fn loaded() -> LoadedJob {
@@ -278,30 +279,31 @@ mod tests {
     fn a_round_stops_at_its_budget_and_the_next_one_continues() {
         let mut schedule = Schedule::default();
         let slow = |_: &str| {
-            thread::sleep(Duration::from_millis(20));
+            thread::sleep(Duration::from_millis(200));
             Ok(loaded())
         };
-        let budget = Duration::from_millis(10);
+        let budget = Duration::from_millis(100);
 
-        assert_eq!(scanned(&mut schedule, budget, slow), ["a"]);
-        assert_eq!(scanned(&mut schedule, budget, slow), ["b"]);
-        assert_eq!(scanned(&mut schedule, budget, slow), ["c"]);
+        let first = scanned(&mut schedule, budget, slow);
+        assert!((2..JOBS).contains(&first.len()), "{first:?}");
+        let second = scanned(&mut schedule, budget, slow);
+        assert!(!second.is_empty());
+        assert!(second.iter().all(|jid| !first.contains(jid)), "{second:?}");
     }
 
     #[test]
     fn a_failing_job_ends_the_round_but_not_the_turn_of_the_others() {
         let mut schedule = Schedule::default();
         let budget = Duration::from_secs(60);
-        let scan = |jid: &str| {
-            if jid == "a" {
-                Err("timed out".to_owned())
-            } else {
-                Ok(loaded())
-            }
+        let fails = |_: &str| {
+            thread::sleep(Duration::from_millis(50));
+            Err("timed out".to_owned())
         };
 
-        assert_eq!(scanned(&mut schedule, budget, scan), ["a"]);
-        assert_eq!(scanned(&mut schedule, budget, scan), ["b", "c"]);
+        let first = scanned(&mut schedule, budget, fails);
+        assert!(first.len() < JOBS, "{first:?}");
+        let second = scanned(&mut schedule, budget, |_| Ok(loaded()));
+        assert_eq!(first.len() + second.len(), JOBS);
     }
 
     #[test]

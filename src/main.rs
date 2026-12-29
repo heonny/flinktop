@@ -23,6 +23,7 @@ use ratatui::crossterm::event::{
 };
 use ratatui::crossterm::execute;
 use ratatui::widgets::TableState;
+use ui::Scroll;
 
 use actions::desk::Desk;
 use actions::{Actions, Target};
@@ -68,8 +69,6 @@ pub enum Lang {
 }
 
 type PollResult = Result<Snapshot, String>;
-
-const PANEL_SCROLL_STEP: u16 = 5;
 
 enum PollerCommand {
     RefreshNow,
@@ -123,7 +122,7 @@ const FOUND_IS_KEPT: Duration = Duration::from_secs(60);
 
 /// A scan older than this no longer describes the job, as after a long time in another
 /// view. It leaves room for a slow round: 100 jobs of 4 vertices at a 100 ms round trip
-/// take 80 s of requests, and the scan runs a quarter of the time.
+/// take 10 s with 8 requests at a time, and the scan runs a quarter of the time.
 const SCAN_VALID_FOR: Duration = Duration::from_secs(10 * 60);
 
 /// What is known about a job from the background scan, or from when it was open.
@@ -148,7 +147,7 @@ pub struct App {
     pub detail_table: TableState,
     /// First visible line of the open panel or text page; back to the top whenever a key
     /// moves to another row, tab or section.
-    pub panel_scroll: u16,
+    pub panel_scroll: Scroll,
     /// Tab of the panel under the vertex table; kept across jobs and sections.
     pub vertex_tab: VertexTab,
     /// Which metrics of a vertex to show; kept across vertices.
@@ -264,7 +263,7 @@ impl App {
 
     fn open(&mut self, watch: Watch) {
         self.detail_table.select(Some(0));
-        self.panel_scroll = 0;
+        self.panel_scroll.top = 0;
         self.closed_checkpoint = None;
         // Continues from the background scan. Other time away from the job was not
         // observed, so waits start over.
@@ -462,7 +461,7 @@ impl App {
             self.investigation = Some(Investigation::start(item, plan, client.clone()));
         }
         self.shows_investigation = true;
-        self.panel_scroll = 0;
+        self.panel_scroll.top = 0;
     }
 
     /// Stops it, or goes back to the list. Returns whether there was one to leave.
@@ -470,7 +469,7 @@ impl App {
         if !std::mem::take(&mut self.shows_investigation) {
             return false;
         }
-        self.panel_scroll = 0;
+        self.panel_scroll.top = 0;
         if let Some(investigation) = self.investigation.as_mut().filter(|i| i.is_running()) {
             investigation.stop();
             self.shows_investigation = true;
@@ -498,7 +497,7 @@ impl App {
                 let ids = self.snapshot.as_ref().map_or(Vec::new(), cluster_ids);
                 let row = ids.iter().position(|other| *other == id);
                 self.cluster_table.select(Some(row.unwrap_or(0)));
-                self.panel_scroll = 0;
+                self.panel_scroll.top = 0;
                 self.view = View::Cluster;
             }
         }
@@ -506,7 +505,7 @@ impl App {
     }
 
     fn go_back(&mut self) {
-        self.panel_scroll = 0;
+        self.panel_scroll.top = 0;
         self.view = if std::mem::take(&mut self.is_from_analysis) {
             View::Analysis
         } else {
@@ -731,7 +730,7 @@ impl App {
             KeyCode::Enter => {
                 self.metric_filter = input.trim().to_owned();
                 self.metric_input = None;
-                self.panel_scroll = 0;
+                self.panel_scroll.top = 0;
             }
             KeyCode::Backspace => {
                 input.pop();
@@ -925,7 +924,7 @@ fn main() -> anyhow::Result<()> {
         table: TableState::default(),
         cluster_table: TableState::default(),
         detail_table: TableState::default(),
-        panel_scroll: 0,
+        panel_scroll: Scroll::default(),
         vertex_tab: VertexTab::Detail,
         metric_filter: String::new(),
         metric_input: None,
@@ -1193,7 +1192,7 @@ fn run(
             }
             (view, KeyCode::Tab | KeyCode::BackTab) if view.step(true).is_some() => {
                 if let Some(view) = view.step(key.code == KeyCode::Tab) {
-                    app.panel_scroll = 0;
+                    app.panel_scroll.top = 0;
                     app.is_from_analysis = false;
                     app.view = view;
                 }
@@ -1208,11 +1207,11 @@ fn run(
             }
             (View::Cluster, KeyCode::Down | KeyCode::Char('j')) => {
                 app.cluster_table.select_next();
-                app.panel_scroll = 0;
+                app.panel_scroll.top = 0;
             }
             (View::Cluster, KeyCode::Up | KeyCode::Char('k')) => {
                 app.cluster_table.select_previous();
-                app.panel_scroll = 0;
+                app.panel_scroll.top = 0;
             }
             (View::Cluster, KeyCode::Enter | KeyCode::Right | KeyCode::Char('l')) => {
                 if let Some(node) = app.selected_node() {
@@ -1221,18 +1220,18 @@ fn run(
             }
             (View::Analysis, KeyCode::Char('a')) => app.investigate(client),
             (View::Analysis, KeyCode::Down | KeyCode::Char('j')) if app.shows_investigation => {
-                app.panel_scroll = app.panel_scroll.saturating_add(1);
+                app.panel_scroll.by(1);
             }
             (View::Analysis, KeyCode::Up | KeyCode::Char('k')) if app.shows_investigation => {
-                app.panel_scroll = app.panel_scroll.saturating_sub(1);
+                app.panel_scroll.by(-1);
             }
             (View::Analysis, KeyCode::Down | KeyCode::Char('j')) => {
                 app.analysis_table.select_next();
-                app.panel_scroll = 0;
+                app.panel_scroll.top = 0;
             }
             (View::Analysis, KeyCode::Up | KeyCode::Char('k')) => {
                 app.analysis_table.select_previous();
-                app.panel_scroll = 0;
+                app.panel_scroll.top = 0;
             }
             (View::Analysis, KeyCode::Enter | KeyCode::Right | KeyCode::Char('l')) => {
                 app.open_selected_problem();
@@ -1280,7 +1279,7 @@ fn run(
                     CheckpointTab::History => CheckpointTab::Configuration,
                     CheckpointTab::Configuration => CheckpointTab::History,
                 };
-                app.panel_scroll = 0;
+                app.panel_scroll.top = 0;
             }
             (
                 View::JobDetail(Watch {
@@ -1300,26 +1299,26 @@ fn run(
             (View::JobDetail(watch), KeyCode::Down | KeyCode::Char('j'))
                 if app.is_text(watch.section) =>
             {
-                app.panel_scroll = app.panel_scroll.saturating_add(1);
+                app.panel_scroll.by(1);
             }
             (View::JobDetail(watch), KeyCode::Up | KeyCode::Char('k'))
                 if app.is_text(watch.section) =>
             {
-                app.panel_scroll = app.panel_scroll.saturating_sub(1);
+                app.panel_scroll.by(-1);
             }
             (View::JobDetail(_), KeyCode::Down | KeyCode::Char('j')) => {
                 app.detail_table.select_next();
-                app.panel_scroll = 0;
+                app.panel_scroll.top = 0;
             }
             (View::JobDetail(_), KeyCode::Up | KeyCode::Char('k')) => {
                 app.detail_table.select_previous();
-                app.panel_scroll = 0;
+                app.panel_scroll.top = 0;
             }
             (View::JobDetail(_) | View::Cluster | View::Analysis, KeyCode::PageDown) => {
-                app.panel_scroll = app.panel_scroll.saturating_add(PANEL_SCROLL_STEP);
+                app.panel_scroll.page(1);
             }
             (View::JobDetail(_) | View::Cluster | View::Analysis, KeyCode::PageUp) => {
-                app.panel_scroll = app.panel_scroll.saturating_sub(PANEL_SCROLL_STEP);
+                app.panel_scroll.page(-1);
             }
             (
                 View::JobDetail(Watch {
@@ -1329,7 +1328,7 @@ fn run(
                 KeyCode::Char(bracket @ ('[' | ']')),
             ) => {
                 app.vertex_tab = app.vertex_tab.step(bracket == ']');
-                app.panel_scroll = 0;
+                app.panel_scroll.top = 0;
             }
             (
                 View::JobDetail(Watch {
@@ -1348,7 +1347,7 @@ fn run(
                 KeyCode::Char('m'),
             ) if app.vertex_tab == VertexTab::FlameGraph => {
                 app.flame_mode = app.flame_mode.next();
-                app.panel_scroll = 0;
+                app.panel_scroll.top = 0;
             }
             (
                 View::JobDetail(watch),
@@ -1392,7 +1391,7 @@ mod tests {
             table: TableState::default(),
             cluster_table: TableState::default(),
             detail_table: TableState::default(),
-            panel_scroll: 0,
+            panel_scroll: Scroll::default(),
             vertex_tab: VertexTab::Detail,
             metric_filter: String::new(),
             metric_input: None,

@@ -11,7 +11,7 @@ use ratatui::widgets::Block;
 
 use super::drilldown::{ScrollTable, render_scroll_table};
 use super::fields::{self, Group};
-use super::{column_widths, fitted_row, format_rate, panel_tabs};
+use super::{Scroll, column_widths, fitted_row, format_rate, panel_tabs};
 use crate::api::{
     Accumulator, ExecutionConfig, JobDetail, JobPage, JobSection, ResourceRequirements, Skew,
     Vertex, VertexSkew,
@@ -22,7 +22,7 @@ pub fn render(
     area: Rect,
     (page, detail): (&JobPage, &JobDetail),
     section: JobSection,
-    scroll: &mut u16,
+    scroll: &mut Scroll,
 ) {
     let groups = match page {
         JobPage::Skew(skew) => {
@@ -60,7 +60,7 @@ fn render_skew(
     frame: &mut Frame,
     area: Rect,
     (skew, detail): (&BTreeMap<String, VertexSkew>, &JobDetail),
-    scroll: &mut u16,
+    scroll: &mut Scroll,
 ) {
     let widths = vec![
         Constraint::Length(3),

@@ -6,7 +6,7 @@ use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Cell, Paragraph, Row, Table, TableState, Wrap};
 
-use super::vertex::tasks_text;
+use super::{Scroll, vertex::tasks_text};
 use super::{
     backpressure_style, busy_style, clamp_scroll, column_widths, ellipsize, fitted_row, format_ago,
     format_bytes, format_count, format_duration, format_millis, ratio_span, state_style,
@@ -68,7 +68,7 @@ pub fn render_scroll_table(
     area: Rect,
     mut block: Block,
     table: ScrollTable,
-    scroll: &mut u16,
+    scroll: &mut Scroll,
 ) {
     let rows = u16::try_from(table.rows.len()).unwrap_or(u16::MAX);
     let borders_and_header = 3;
@@ -79,12 +79,12 @@ pub fn render_scroll_table(
     let table = Table::new(table.rows, table.widths)
         .header(Row::new(table.header.iter().copied()).bold())
         .block(block);
-    let mut state = TableState::new().with_offset(usize::from(*scroll));
+    let mut state = TableState::new().with_offset(usize::from(scroll.top));
     frame.render_stateful_widget(table, area, &mut state);
 }
 
 /// A panel tab as a table of the vertex's subtasks, or whatever else the tab lists.
-pub fn render(frame: &mut Frame, area: Rect, block: Block, data: &PanelData, scroll: &mut u16) {
+pub fn render(frame: &mut Frame, area: Rect, block: Block, data: &PanelData, scroll: &mut Scroll) {
     let (header, widths) = layout(data);
     let body = body(data, &column_widths(area, &widths));
     if body.rows.is_empty() {

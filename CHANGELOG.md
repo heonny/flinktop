@@ -10,6 +10,9 @@ options.
 
 - When a savepoint for stopping is there but the job is no longer seen, the report says that a
   cluster in application mode shuts down with its job.
+- Up to 8 requests go to Flink at the same time where flinktop reads all jobs or all TaskManagers.
+  With 100 jobs at a 30 ms round trip, checking them all takes about 4 s instead of over a minute.
+- `PageUp` and `PageDown` move by the height of the panel instead of 5 lines.
 
 ### Fixed
 

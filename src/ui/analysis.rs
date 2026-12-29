@@ -6,7 +6,7 @@ use ratatui::widgets::{Block, Paragraph, Row, Table, TableState, Wrap};
 
 use super::advice::{plain, plain_labels};
 use super::diagnosis::{push_groups, severity_style};
-use super::{MUTED, clamp_scroll, column_widths, ellipsize, fitted_row};
+use super::{MUTED, Scroll, clamp_scroll, column_widths, ellipsize, fitted_row};
 use crate::Lang;
 use crate::analysis::{Analysis, Item, Origin};
 
@@ -40,7 +40,7 @@ pub fn render(
     analysis: &Analysis,
     lang: Lang,
     selection: &mut TableState,
-    scroll: &mut u16,
+    scroll: &mut Scroll,
 ) {
     let [summary, content] =
         Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
@@ -79,7 +79,7 @@ pub fn render(
     if let Some(range) = clamp_scroll(scroll, rows, panel.height.saturating_sub(2)) {
         block = block.title_bottom(Line::from(format!(" {range}")).right_aligned());
     }
-    let text = Paragraph::new(lines).scroll((*scroll, 0)).block(block);
+    let text = Paragraph::new(lines).scroll((scroll.top, 0)).block(block);
     frame.render_widget(text, panel);
 }
 
@@ -238,7 +238,14 @@ mod tests {
         terminal
             .draw(|frame| {
                 let area = frame.area();
-                render(frame, area, analysis, lang, &mut selection, &mut 0);
+                render(
+                    frame,
+                    area,
+                    analysis,
+                    lang,
+                    &mut selection,
+                    &mut Scroll::default(),
+                );
             })
             .unwrap();
         // A wide character leaves the cell after it empty.

@@ -6,8 +6,8 @@ use ratatui::style::{Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Row, Table, TableState};
 
-use super::checkpoints::status_style;
 use super::clock::Clock;
+use super::{Scroll, checkpoints::status_style};
 use super::{
     column_widths, drilldown, ellipsize, fitted_row, format_ago, format_bytes, format_millis,
 };
@@ -19,7 +19,7 @@ pub fn render(
     (checkpoint, detail, clock): (&CheckpointEntry, &JobDetail, Clock),
     panel: Option<&LoadedPanel>,
     selection: &mut TableState,
-    scroll: &mut u16,
+    scroll: &mut Scroll,
 ) {
     let [summary, table_area, panel_area] = Layout::vertical([
         Constraint::Length(5),

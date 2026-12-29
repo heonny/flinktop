@@ -24,7 +24,9 @@ pub use vertex::{
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
@@ -716,6 +718,29 @@ impl<T> Cached<T> {
     }
 }
 
+/// One request after the other, 100 jobs took over a minute at a 30 ms round trip.
+const AT_ONCE: usize = 8;
+
+/// Works on several items at the same time and takes no more once `work` returns false.
+pub fn at_once<T>(items: impl Iterator<Item = T> + Send, work: impl Fn(T) -> bool + Sync) {
+    let items = Mutex::new(items);
+    let goes_on = AtomicBool::new(true);
+    let next = || items.lock().ok()?.next();
+    thread::scope(|scope| {
+        for _ in 0..AT_ONCE {
+            scope.spawn(|| {
+                while goes_on.load(Relaxed)
+                    && let Some(item) = next()
+                {
+                    if !work(item) {
+                        goes_on.store(false, Relaxed);
+                    }
+                }
+            });
+        }
+    });
+}
+
 #[derive(Clone)]
 pub struct Client {
     agent: ureq::Agent,
@@ -727,6 +752,7 @@ impl Client {
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(timeout))
             .tls_config(tls)
+            .max_idle_connections_per_host(AT_ONCE)
             // Otherwise a redirect could lead on without encryption.
             .https_only(base_url.to_ascii_lowercase().starts_with("https://"))
             .build()
@@ -791,16 +817,17 @@ impl Client {
     fn taskmanagers(&self) -> anyhow::Result<Vec<TaskManager>> {
         let mut taskmanagers = self.get::<TaskManagers>("/taskmanagers")?.taskmanagers;
         taskmanagers.sort_by(|a, b| a.id.cmp(&b.id));
-        for tm in &mut taskmanagers {
+        at_once(taskmanagers.iter_mut(), |tm| {
             let path = format!("/taskmanagers/{}/metrics?{JVM_METRICS_QUERY}", tm.id);
             match self.get::<Vec<Metric>>(&path) {
                 Ok(metrics) => tm.load = Some(JvmLoad::from(metrics)),
                 Err(e) if is_bad_response(&e) => {}
                 // A transport failure would repeat for every TaskManager, one timeout
                 // each, so stop and show the list already fetched without the rest.
-                Err(_) => break,
+                Err(_) => return false,
             }
-        }
+            true
+        });
         Ok(taskmanagers)
     }
 

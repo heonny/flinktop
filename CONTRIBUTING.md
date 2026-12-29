@@ -51,6 +51,10 @@ host that reaches containers by address, as Linux does.
 names and measures how long that takes. Run it after a change to the diagnosis. It starts
 clusters of its own too, and needs the same kind of host.
 
+`tools/measure-large.py <flinktop binary> flink:2.3` measures time, memory and the load on the
+JobManager with 100 TaskManagers, 100 jobs and a vertex of 1,000 subtasks. Run it with a release
+build after a change to what flinktop asks Flink for. It needs Linux and about 6 GB for docker.
+
 To try a change against a real cluster, start one with Docker:
 
 ```bash

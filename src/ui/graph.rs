@@ -11,8 +11,8 @@ use ratatui::widgets::{Block, Row};
 
 use super::drilldown::{ScrollTable, render_scroll_table};
 use super::{
-    backpressure_style, busy_style, column_widths, diagnosis, fitted_row, inputs_cell, ratio_span,
-    state_style,
+    Scroll, backpressure_style, busy_style, column_widths, diagnosis, fitted_row, inputs_cell,
+    ratio_span, state_style,
 };
 use crate::api::JobDetail;
 use crate::diagnosis::Diagnosis;
@@ -23,7 +23,7 @@ pub fn render(
     title: Line<'static>,
     detail: &JobDetail,
     diagnosis: Option<&Diagnosis>,
-    scroll: &mut u16,
+    scroll: &mut Scroll,
 ) {
     let edges: Vec<BTreeSet<usize>> = detail
         .vertices

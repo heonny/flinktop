@@ -8,7 +8,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use super::advice::{
     Advice, Current, advice, checkpoints_unavailable, exceptions_unavailable, labels, unmeasured,
 };
-use super::{MUTED, clamp_scroll, ellipsize, message};
+use super::{MUTED, Scroll, clamp_scroll, ellipsize, message};
 use crate::api::{Job, is_diagnosed_state};
 use crate::diagnosis::{Diagnosis, Severity};
 use crate::{Lang, ScannedJob};
@@ -144,7 +144,7 @@ pub fn render(
     area: Rect,
     diagnosis: Option<&Diagnosis>,
     (current, lang): (Current, Lang),
-    scroll: &mut u16,
+    scroll: &mut Scroll,
 ) {
     let Some(diagnosis) = diagnosis else {
         frame.render_widget(message(labels(lang).ended), area);
@@ -159,7 +159,7 @@ pub fn render(
     }
     frame.render_widget(
         Paragraph::new(lines)
-            .scroll((*scroll, 0))
+            .scroll((scroll.top, 0))
             .block(Block::bordered().title(title)),
         area,
     );

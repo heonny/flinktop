@@ -8,7 +8,7 @@ use unicode_width::UnicodeWidthStr;
 use super::advice::{Current, labels, node_advice, unmeasured_nodes};
 use super::diagnosis::{push_advice, severity_style, status_line};
 use super::{
-    MUTED, busy_style, clamp_scroll, column_widths, ellipsize, fitted_row, format_ago,
+    MUTED, Scroll, busy_style, clamp_scroll, column_widths, ellipsize, fitted_row, format_ago,
     format_bytes, message, ratio_span,
 };
 use crate::Lang;
@@ -27,7 +27,7 @@ pub fn render(
     config: Option<&ClusterConfig>,
     (diagnosis, lang): (&ClusterDiagnosis, Lang),
     selection: &mut TableState,
-    scroll: &mut u16,
+    scroll: &mut Scroll,
 ) {
     // Depends on the whole cluster and not on the selected row, so that moving the
     // selection does not make the table jump.
@@ -88,7 +88,7 @@ pub fn render(
         block = block.title_bottom(Line::from(format!(" {range}")).right_aligned());
     }
     frame.render_widget(
-        Paragraph::new(lines).scroll((*scroll, 0)).block(block),
+        Paragraph::new(lines).scroll((scroll.top, 0)).block(block),
         panel,
     );
 }

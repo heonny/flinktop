@@ -7,8 +7,8 @@ use ratatui::text::Line;
 use ratatui::widgets::{Block, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
-use super::exceptions::wrap_hard;
 use super::{MUTED, clamp_scroll};
+use super::{Scroll, exceptions::wrap_hard};
 
 pub struct Group {
     pub heading: Option<&'static str>,
@@ -22,7 +22,7 @@ pub fn render(
     area: Rect,
     title: Line<'static>,
     groups: Vec<Group>,
-    scroll: &mut u16,
+    scroll: &mut Scroll,
 ) {
     let mut block = Block::bordered().title(title);
     let inner = block.inner(area);
@@ -31,7 +31,7 @@ pub fn render(
     if let Some(range) = clamp_scroll(scroll, rows, inner.height) {
         block = block.title_bottom(Line::from(format!(" {range}")).right_aligned());
     }
-    let text = Paragraph::new(lines).scroll((*scroll, 0));
+    let text = Paragraph::new(lines).scroll((scroll.top, 0));
     frame.render_widget(text.block(block), area);
 }
 

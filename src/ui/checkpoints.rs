@@ -4,11 +4,11 @@ use ratatui::style::{Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Row, Table, TableState, Wrap};
 
-use super::clock::Clock;
 use super::fields::{self, Group};
 use super::{
     MUTED, column_widths, fitted_row, format_ago, format_bytes, format_millis, message, panel_tabs,
 };
+use super::{Scroll, clock::Clock};
 use crate::CheckpointTab;
 use crate::api::{CheckpointConfig, CheckpointEntry, Checkpoints, Externalization};
 
@@ -18,7 +18,7 @@ pub fn render(
     checkpoints: &Checkpoints,
     (tab, clock): (CheckpointTab, Clock),
     selection: &mut TableState,
-    scroll: &mut u16,
+    scroll: &mut Scroll,
 ) {
     if !checkpoints.is_enabled() {
         frame.render_widget(message("Checkpointing is not enabled for this job."), area);

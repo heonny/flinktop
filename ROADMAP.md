@@ -199,8 +199,13 @@ bad. flinktop says so soon after it starts, to someone who does not know Flink w
    stop on 1.20.0 and 2.0 went on as running after all tasks had failed. The
    [design](docs/design/actions.ko.md) lists each case.
 3. **Large clusters are measured.** Time, memory and the load on the JobManager with 100 jobs,
-   100 TaskManagers and a vertex of 1,000 subtasks. The only figures so far are for 30 jobs of
-   4 vertices.
+   100 TaskManagers and a vertex of 1,000 subtasks.
+
+   Measured on 2026-12-29 with Flink 2.3 and 1.20.0 by `tools/measure-large.py`, with all
+   TaskManagers in one JVM. The round trip was the limit: with 30 ms added to each, 100 jobs were
+   not all checked after a minute, and are now after 4 s, with 8 requests at a time. flinktop took
+   17 MB at most. The JobManager's CPU use went from about 10% to about 20% of a core, and to 60%
+   in the first minute after it started. Views opened within 0.6 s.
 4. **It has proved itself on real clusters.** Four weeks of use on at least two that are not
    test clusters, one of them on Kubernetes, without a wrong diagnosis or a wrong report of an
    action left open.

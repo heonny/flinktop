@@ -7,7 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Wrap};
 
 use super::drilldown::{ScrollTable, render_scroll_table};
-use super::{column_widths, fitted_row, format_ago, sparkline};
+use super::{Scroll, column_widths, fitted_row, format_ago, sparkline};
 use crate::api::{VertexMetric, VertexMetrics};
 use crate::history::MetricHistory;
 
@@ -39,7 +39,7 @@ pub fn render(
     block: Block,
     metrics: &VertexMetrics,
     (filter, history): (Filter, &MetricHistory),
-    scroll: &mut u16,
+    scroll: &mut Scroll,
 ) {
     let shown = metrics.metrics.len();
     let block = block.title_bottom(filter_note(filter, Some((shown, metrics.matching))));
