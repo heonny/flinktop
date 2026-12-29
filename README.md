@@ -34,6 +34,7 @@ goes from the symptom to the cause.
 ## Requirements
 
 - Flink 1.20 or later. CI opens every screen against 1.20, 2.0, 2.1, 2.2 and 2.3.
+- Flink on Kubernetes has been tried on a test cluster with Flink 2.3 only, not in production.
 - Access to the JobManager's REST endpoint, over HTTP or [HTTPS](#https). User names and
   passwords, as a proxy in front of Flink may ask for, are not supported.
 

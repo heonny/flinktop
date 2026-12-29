@@ -207,8 +207,8 @@ bad. flinktop says so soon after it starts, to someone who does not know Flink w
    17 MB at most. The JobManager's CPU use went from about 10% to about 20% of a core, and to 60%
    in the first minute after it started. Views opened within 0.6 s.
 4. **It has proved itself on real clusters.** Four weeks of use on at least two that are not
-   test clusters, one of them on Kubernetes, without a wrong diagnosis or a wrong report of an
-   action left open.
+   test clusters, without a wrong diagnosis or a wrong report of an action left open. Neither has
+   to be on Kubernetes, as the maintainer has no such cluster; README says how far that is tested.
 5. **What stays stable is written down.** From 1.0.0 on, options, keys and exit codes change only
    in a major release. README says which Flink versions are supported, and when one is dropped.
 
