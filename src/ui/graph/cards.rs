@@ -32,6 +32,10 @@ const CARD_HEIGHT: usize = 4;
 const IN_LINE: usize = 2;
 /// The cells that show that a line goes on in a stage off screen.
 const GOES_ON: usize = 2;
+/// What leads to the stage after the last whole one is drawn as far as the screen goes,
+/// so that the room next to the cards is not empty, and its cards from so many cells on.
+/// Less of a card would be bits of its frame.
+const PEEK_FROM: usize = 3;
 
 /// Enough for one card and its frame; on less the list is drawn.
 pub const MIN_SIZE: (u16, u16) = (CARD_WIDTH as u16 + 2, 14);
@@ -90,30 +94,37 @@ impl Heat {
         }
     }
 
-    fn color(self) -> Color {
-        match self {
-            Self::Calm => Color::Green,
-            Self::Warm => Color::Yellow,
-            Self::Hot => Color::Red,
+    /// The front of a piece is the bright one of the two, so that the eye follows it.
+    fn color(self, is_front: bool) -> Color {
+        match (self, is_front) {
+            (Self::Calm, false) => Color::Green,
+            (Self::Calm, true) => Color::LightGreen,
+            (Self::Warm, false) => Color::Yellow,
+            (Self::Warm, true) => Color::LightYellow,
+            (Self::Hot, false) => Color::Red,
+            (Self::Hot, true) => Color::LightRed,
         }
     }
 }
 
 /// How long the piece that shows the flow stays on a cell.
 const FLOW_STEP: Duration = Duration::from_millis(200);
-/// One piece in so many cells of a line. Few of them, as each is two cells to send
+/// One piece in so many cells of a line. Few of them, as each is some cells to send
 /// to the terminal at every step, which counts over a slow connection.
 const FLOW_EVERY: usize = 12;
+/// The cells of a piece. One alone was easy to miss on a line.
+const FLOW_LENGTH: usize = 3;
 
 impl Picture {
     /// The cells on which the flow shows after `elapsed`, each with the worst heat of the
-    /// ways through it. `heat` is `None` for a way on which nothing flows. All move at one
-    /// speed: a piece would jump where a slower part of a line began.
+    /// ways through it and whether it is the front of a piece. `heat` is `None` for a way
+    /// on which nothing flows. All move at one speed: a piece would jump where a slower
+    /// part of a line began.
     fn flow(
         &self,
         elapsed: Duration,
         heat: impl Fn(usize, Option<usize>) -> Option<Heat>,
-    ) -> BTreeMap<(usize, usize), Heat> {
+    ) -> BTreeMap<(usize, usize), (Heat, bool)> {
         let step = (elapsed.as_millis() / FLOW_STEP.as_millis()) as usize;
         let mut shown = BTreeMap::new();
         for (cell, legs) in &self.legs {
@@ -121,9 +132,12 @@ impl Picture {
                 let Some(heat) = heat(leg.source, leg.into) else {
                     continue;
                 };
-                if leg.cells % FLOW_EVERY == step % FLOW_EVERY {
-                    let worst = shown.entry(*cell).or_insert(heat);
-                    *worst = heat.max(*worst);
+                // How far behind the front of its piece the cell is.
+                let behind = (step + FLOW_EVERY - leg.cells % FLOW_EVERY) % FLOW_EVERY;
+                if behind < FLOW_LENGTH {
+                    let piece = (heat, behind == 0);
+                    let worst = shown.entry(*cell).or_insert(piece);
+                    *worst = piece.max(*worst);
                 }
             }
         }
@@ -447,6 +461,10 @@ impl Window<'_> {
     }
 }
 
+fn frame_dim(buffer: &mut Buffer, area: Rect, style: Style) {
+    buffer.set_style(area, style);
+}
+
 fn overlaps(shown: &Range<usize>, start: usize, length: usize) -> bool {
     start < shown.end && start + length > shown.start
 }
@@ -664,31 +682,42 @@ pub fn render(
         .collect();
 
     let line_style = Style::new().fg(MUTED);
+    let edge = window.origin.0 + visible.0;
+    let peeked = picture
+        .stage_x
+        .get(last + 1)
+        .filter(|x| **x + PEEK_FROM <= edge);
+    let right = if more_right { edge } else { right };
+    // A line that only ended at the frame would look cut off by mistake.
+    let goes_on = |x: usize, directions: u8| more_right && x + 1 == edge && directions & RIGHT != 0;
     for ((y, x), directions) in &picture.lines {
-        if (left..right).contains(x) {
+        if (left..right).contains(x) && goes_on(*x, *directions) {
+            window.put(*x, *y, "»", Style::new().bold());
+        } else if (left..right).contains(x) {
             window.put(*x, *y, line_symbol(*directions), line_style);
-        } else if margin > 0 && more_right && *x == right {
-            window.put(*x, *y, "┄┄", line_style);
         } else if margin > 0 && more_left && *x + 1 == left {
-            window.put(left - GOES_ON, *y, "┄┄", line_style);
+            window.put(left - GOES_ON, *y, "«", Style::new().bold());
+            window.put(*x, *y, "┄", line_style);
         }
     }
     for ((y, x), text) in &picture.texts {
-        if (left..right).contains(x) {
+        // Whole or not at all: half a ship strategy names another one.
+        if (left..right).contains(x) && *x + text.chars().count() <= right {
             window.put(*x, *y, text, Style::new());
         } else if margin > 0 && more_left && *x + 1 == left {
             // The arrow head into a card of the first stage on screen.
-            window.put(left - GOES_ON, *y, "┄", line_style);
+            window.put(left - GOES_ON, *y, "«", Style::new().bold());
             window.put(*x, *y, text, Style::new());
         }
     }
     if let Some(elapsed) = elapsed {
         let heat = |source: usize, into: Option<usize>| heat((detail, diagnosis), source, into);
-        for ((y, x), heat) in picture.flow(elapsed, heat) {
-            if !(left..right).contains(&x) {
+        for ((y, x), (heat, is_front)) in picture.flow(elapsed, heat) {
+            let directions = picture.lines.get(&(y, x)).copied().unwrap_or(0);
+            if !(left..right).contains(&x) || goes_on(x, directions) {
                 continue;
             }
-            let style = Style::new().fg(heat.color()).bold();
+            let style = Style::new().fg(heat.color(is_front)).bold();
             let is_text = picture.texts.iter().any(|((row, column), text)| {
                 *row == y && (*column..*column + text.chars().count()).contains(&x)
             });
@@ -699,7 +728,8 @@ pub fn render(
         }
     }
     let card_area = Rect::new(0, 0, CARD_WIDTH as u16, CARD_HEIGHT as u16);
-    for stage in &shown_stages {
+    let peeked_stage = peeked.map(|_| last + 1);
+    for stage in shown_stages.iter().chain(&peeked_stage) {
         for (row, slot) in dag.stages[*stage].iter().enumerate() {
             let top = dag.top(*stage, row);
             let Slot::Vertex(index) = slot else {
@@ -717,13 +747,26 @@ pub fn render(
                 if let Some((x, y)) = window.position(picture.stage_x[*stage], line) {
                     let width = (CARD_WIDTH as u16).min(inner.right() - x);
                     hits::record(Rect::new(x, y, width, 1), Hit::Row(*index));
+                    // Fainter, as what is cut off is not all there is of it.
+                    if peeked_stage == Some(*stage) {
+                        let faint = Style::new().add_modifier(Modifier::DIM);
+                        frame_dim(window.buffer, Rect::new(x, y, width, 1), faint);
+                    }
                 }
             }
         }
     }
     if more_left || more_right {
         let stages = dag.stages.len();
-        let note = format!(" stages {}-{} of {stages} ", first + 1, last + 1);
+        let (before, after) = (
+            if more_left { "◀ " } else { "" },
+            if more_right { " ▶" } else { "" },
+        );
+        let note = format!(
+            " {before}stages {}-{} of {stages}{after} ",
+            first + 1,
+            last + 1
+        );
         block = block.title_bottom(Line::from(note).right_aligned());
     }
     frame.render_widget(block, graph_area);
@@ -1054,12 +1097,27 @@ mod tests {
 
     #[test]
     fn marks_where_the_graph_goes_on_past_the_screen() {
-        let (buffer, _) = draw(&wide_job(), 2, (141, 60));
+        // The fifth stage shows as far as there is room, with the line into it.
+        let (buffer, _) = draw(&wide_job(), 2, (150, 60));
         let rows = rows(&buffer);
-        assert!(rows.iter().any(|row| row.contains("stages 1-4 of 5")));
-        assert!(!rows.concat().contains("#12"), "half a card: {rows:#?}");
+        assert!(rows.iter().any(|row| row.contains("stages 1-4 of 5 ▶")));
         let card = row_of(&rows, "#7 Match offers");
-        assert!(rows[card + 1].ends_with("x2│┄┄"), "{rows:#?}");
+        assert!(rows[card].ends_with("┌ #12 Sin"), "{rows:#?}");
+        assert!(rows[card + 1].ends_with("x2│─ HASH ▶│RUNNING"), "{rows:#?}");
+
+        // Where no card fits, the line into it still shows.
+        let (buffer, _) = draw(&wide_job(), 2, (141, 60));
+        let rows = self::rows(&buffer);
+        assert!(!rows.concat().contains("#12"), "bits of a card: {rows:#?}");
+        let card = row_of(&rows, "#7 Match offers");
+        assert!(rows[card + 1].ends_with("x2│─ HASH ▶"), "{rows:#?}");
+
+        // A line that the frame cuts ends in a sign, and its ship strategy is left out
+        // rather than cut.
+        let (buffer, _) = draw(&wide_job(), 2, (138, 60));
+        let rows = self::rows(&buffer);
+        let card = row_of(&rows, "#7 Match offers");
+        assert!(rows[card + 1].ends_with("x2│────»"), "{rows:#?}");
         let cut = |row: &&String| row.ends_with('─') || row.ends_with('┌');
         assert_eq!(rows[1..40].iter().find(cut), None);
 
@@ -1068,7 +1126,8 @@ mod tests {
         let card = row_of(&rows, "#12 Sink: Notify");
         assert!(rows[card + 1].contains(" HASH ▶"), "{rows:#?}");
         let before = row_of(&rows, "#3 Parse clicks");
-        assert!(rows[before + 1].starts_with("│┄▶│RUNNING"), "{rows:#?}");
+        assert!(rows[before + 1].starts_with("│«▶│RUNNING"), "{rows:#?}");
+        assert!(rows.iter().any(|row| row.contains("◀ stages 2-5 of 5")));
     }
 
     #[test]
@@ -1174,12 +1233,18 @@ mod tests {
         let at = |steps| between(&flowing(|_| {}, steps));
         // The first cell of the way is 24 cells from the left, twice `FLOW_EVERY`.
         assert_eq!(text(&at(0)), "━ REBAL ▶");
-        assert_eq!(at(0)[0].1, Color::Green);
-        // Then it runs on over the ship strategy and into the arrow head.
-        assert_eq!(text(&at(2)), "─ REBAL ▶");
-        assert_eq!(at(2)[2].1, Color::Green);
-        assert_ne!(at(2)[3].1, Color::Green, "one cell at a time");
-        assert_eq!(at(8)[8], ("▶".to_owned(), Color::Green));
+        assert_eq!(at(0)[0].1, Color::LightGreen, "its front");
+        // Then it runs on over the ship strategy and into the arrow head, with the rest
+        // of the piece behind it.
+        assert_eq!(at(2)[2], ("R".to_owned(), Color::LightGreen));
+        assert_eq!(at(2)[0], ("━".to_owned(), Color::Green));
+        assert_ne!(at(2)[3].1, Color::LightGreen, "not ahead of itself");
+        assert_eq!(
+            text(&at(3)),
+            "─ REBAL ▶",
+            "the line is thin again behind it"
+        );
+        assert_eq!(at(8)[8], ("▶".to_owned(), Color::LightGreen));
         assert_eq!(at(12), at(0), "and starts again");
 
         let detail = job(&[("Source", &[]), ("Sink", &[(1, "REBALANCE")])]);
@@ -1200,7 +1265,8 @@ mod tests {
         for steps in 0..12 {
             for buffer in [flowing(idle, steps), flowing(failed, steps)] {
                 let colors: Vec<Color> = between(&buffer).into_iter().map(|cell| cell.1).collect();
-                assert!(!colors.contains(&Color::Green), "step {steps}");
+                let is_flow = |color: &Color| [Color::Green, Color::LightGreen].contains(color);
+                assert!(!colors.iter().any(is_flow), "step {steps}");
             }
         }
     }
@@ -1216,13 +1282,16 @@ mod tests {
         };
         assert_eq!(
             between(&flowing(held_back, 0))[0],
-            ("━".to_owned(), Color::Yellow)
+            ("━".to_owned(), Color::LightYellow)
         );
 
         let busy = |detail: &mut JobDetail| {
             detail.vertices[1].load.as_mut().unwrap().busy_ratio = Some(0.9);
         };
-        assert_eq!(between(&flowing(busy, 0))[0], ("━".to_owned(), Color::Red));
+        assert_eq!(
+            between(&flowing(busy, 0))[0],
+            ("━".to_owned(), Color::LightRed)
+        );
     }
 
     #[test]
@@ -1243,10 +1312,13 @@ mod tests {
         for steps in 0..FLOW_EVERY as u32 {
             let (buffer, _) = draw_at(&detail, 0, (100, 30), Some(FLOW_STEP * steps));
             let between = (25..=34).flat_map(|x| (1..12).map(move |y| (x, y)));
-            red.extend(between.filter(|position| buffer[*position].fg == Color::Red));
+            let is_red = |position: &(u16, u16)| {
+                [Color::Red, Color::LightRed].contains(&buffer[*position].fg)
+            };
+            red.extend(between.filter(is_red));
             if steps == 0 {
                 // Where the two ways are still one.
-                assert_eq!(buffer[(25, 2)].fg, Color::Green);
+                assert_eq!(buffer[(25, 2)].fg, Color::LightGreen);
             }
         }
         // The line into the busy one, after the column where it turns.
@@ -1271,7 +1343,7 @@ mod tests {
             let (buffer, _) = draw_at(&detail, 0, (120, 30), Some(FLOW_STEP * steps));
             let is_piece = |position: &(u16, u16)| {
                 let cell = &buffer[*position];
-                cell.fg == Color::Green && position.1 < 12 && cell.symbol() != "●"
+                cell.fg == Color::LightGreen && position.1 < 12 && cell.symbol() != "●"
             };
             let cells = (1..119).flat_map(|x| (1..12).map(move |y| (x, y)));
             cells.filter(is_piece).collect()
