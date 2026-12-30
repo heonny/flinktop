@@ -17,6 +17,7 @@ use unicode_width::UnicodeWidthStr;
 use super::layout::{CARD_PITCH, Dag, Link, OUT_LINE, Slot};
 use crate::api::{JobDetail, Vertex};
 use crate::diagnosis::Diagnosis;
+use crate::ui::hits::{self, Hit};
 use crate::ui::{
     MUTED, Scroll, abbreviate_ship_strategy, backpressure_style, busy_style, clock::Clock,
     diagnosis as findings, ratio_span, state_style, vertex, waiting_style,
@@ -656,6 +657,7 @@ pub fn render(
             origin.1,
         ),
     };
+    hits::record(inner, Hit::Rows);
     let shown_stages: Vec<usize> = (first..=last).filter(|_| has_stages).collect();
     let shown_rows: Vec<usize> = (0..dag.rows())
         .filter(|row| overlaps(&window.rows(), row * CARD_PITCH, CARD_HEIGHT))
@@ -711,6 +713,12 @@ pub fn render(
             card(&detail.vertices[*index], index + 1, diagnosis, is_selected)
                 .render(card_area, &mut drawn);
             window.paste(picture.stage_x[*stage], top, &drawn);
+            for line in top..top + CARD_HEIGHT {
+                if let Some((x, y)) = window.position(picture.stage_x[*stage], line) {
+                    let width = (CARD_WIDTH as u16).min(inner.right() - x);
+                    hits::record(Rect::new(x, y, width, 1), Hit::Row(*index));
+                }
+            }
         }
     }
     if more_left || more_right {
@@ -829,6 +837,19 @@ impl Map<'_> {
             Paragraph::new(self.lines(job)).scroll((down, across)),
             inner,
         );
+        for (stage, slots) in self.dag.stages.iter().enumerate() {
+            for (row, slot) in slots.iter().enumerate() {
+                let (x, y) = (1 + 2 * stage, 1 + self.dag.top(stage, row) / CARD_PITCH);
+                let on_map = x.checked_sub(across.into()).zip(y.checked_sub(down.into()));
+                if let (Slot::Vertex(index), Some((x, y))) = (slot, on_map)
+                    && let (Ok(x), Ok(y)) = (u16::try_from(x), u16::try_from(y))
+                    && x < inner.width
+                    && y < inner.height
+                {
+                    hits::record(Rect::new(inner.x + x, inner.y + y, 1, 1), Hit::Row(*index));
+                }
+            }
+        }
     }
 }
 

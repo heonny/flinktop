@@ -5,6 +5,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Row, Table, TableState, Wrap};
 
 use super::fields::{self, Group};
+use super::hits::Hit;
 use super::{
     MUTED, column_widths, fitted_row, format_ago, format_bytes, format_millis, message, panel_tabs,
 };
@@ -40,7 +41,7 @@ pub fn render(
                 fields: fields.collect(),
                 empty: "",
             };
-            fields::render(frame, rest, tab_bar(tab), vec![group], scroll);
+            fields::render(frame, rest, tab_bar(tab, rest), vec![group], scroll);
         }
     }
 }
@@ -56,16 +57,18 @@ fn render_history(
         Layout::vertical([Constraint::Fill(1), Constraint::Length(5)]).areas(area);
     let table = history_table(history, table_area);
     frame.render_stateful_widget(table, table_area, selection);
+    super::record_rows(table_area, selection, history.len());
     let selected = selection.selected().and_then(|row| history.get(row));
     frame.render_widget(entry_panel(selected, clock), panel);
 }
 
-fn tab_bar(selected: CheckpointTab) -> Line<'static> {
+fn tab_bar(selected: CheckpointTab, area: Rect) -> Line<'static> {
+    let tab = |title, tab| (title, selected == tab, Hit::CheckpointTab(tab));
     let tabs = [
-        ("History", selected == CheckpointTab::History),
-        ("Configuration", selected == CheckpointTab::Configuration),
+        tab("History", CheckpointTab::History),
+        tab("Configuration", CheckpointTab::Configuration),
     ];
-    panel_tabs(" ".to_owned(), &tabs)
+    panel_tabs(area, " ".to_owned(), &tabs)
 }
 
 /// Every field Flink reports, under the option that sets it.
@@ -250,7 +253,7 @@ fn history_table(history: &[CheckpointEntry], area: Rect) -> Table<'_> {
     ];
     Table::new(rows, widths)
         .header(Row::new(header).bold())
-        .block(Block::bordered().title(tab_bar(CheckpointTab::History)))
+        .block(Block::bordered().title(tab_bar(CheckpointTab::History, area)))
         .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED))
 }
 

@@ -38,6 +38,7 @@ pub fn render(
     let operators: Vec<_> = checkpoint.operators(detail).collect();
     let table = operators_table(checkpoint, &operators, table_area);
     frame.render_stateful_widget(table, table_area, selection);
+    super::record_rows(table_area, selection, operators.len());
 
     let selected = selection.selected().and_then(|row| operators.get(row));
     let Some((number, vertex, _)) = selected else {

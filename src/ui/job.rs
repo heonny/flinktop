@@ -11,6 +11,7 @@ use ratatui::widgets::Block;
 
 use super::drilldown::{ScrollTable, render_scroll_table};
 use super::fields::{self, Group};
+use super::hits::Hit;
 use super::{Scroll, column_widths, fitted_row, format_rate, panel_tabs};
 use crate::api::{
     Accumulator, ExecutionConfig, JobDetail, JobPage, JobSection, ResourceRequirements, Skew,
@@ -36,18 +37,18 @@ pub fn render(
         }
         JobPage::Accumulators(accumulators) => vec![accumulator_group(accumulators)],
     };
-    fields::render(frame, area, tab_bar(section), groups, scroll);
+    fields::render(frame, area, tab_bar(section, area), groups, scroll);
 }
 
-pub fn tab_bar(selected: JobSection) -> Line<'static> {
+pub fn tab_bar(selected: JobSection, area: Rect) -> Line<'static> {
     let tabs = [
         ("Configuration", JobSection::Configuration),
         ("Accumulators", JobSection::Accumulators),
         ("Graph", JobSection::Graph),
         ("Data Skew", JobSection::Skew),
     ];
-    let tabs = tabs.map(|(title, section)| (title, section == selected));
-    panel_tabs(" ".to_owned(), &tabs)
+    let tabs = tabs.map(|(title, section)| (title, section == selected, Hit::Page(section)));
+    panel_tabs(area, " ".to_owned(), &tabs)
 }
 
 /// From here on a warning color: the busiest subtasks do far more than their share.
@@ -102,7 +103,7 @@ fn render_skew(
     };
     let note = " records received per subtask, now per second ";
     let block = Block::bordered()
-        .title(tab_bar(JobSection::Skew))
+        .title(tab_bar(JobSection::Skew, area))
         .title_bottom(note);
     render_scroll_table(frame, area, block, table, scroll);
 }

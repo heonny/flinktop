@@ -25,6 +25,7 @@ pub fn render(
         Layout::vertical([Constraint::Fill(2), Constraint::Fill(3)]).areas(area);
     let table = entries_table(history, table_area);
     frame.render_stateful_widget(table, table_area, selection);
+    super::record_rows(table_area, selection, history.entries.len());
     let selected = selection
         .selected()
         .and_then(|row| history.entries.get(row).map(|entry| (row, entry)));

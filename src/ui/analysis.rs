@@ -64,6 +64,7 @@ pub fn render(
     .areas(content);
     let table = problems_table(&analysis.items, lang, table_area);
     frame.render_stateful_widget(table, table_area, selection);
+    super::record_rows(table_area, selection, analysis.items.len());
 
     let selected = selection.selected();
     let Some(item) = selected.and_then(|row| analysis.items.get(row)) else {

@@ -3,12 +3,14 @@
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use ratatui::Frame;
+use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::{Constraint, Rect};
 use ratatui::style::Stylize;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Wrap};
 
 use super::drilldown::{ScrollTable, render_scroll_table};
+use super::hits::{self, Hit};
 use super::{Scroll, bars, column_widths, fitted_row, format_ago, format_millis};
 use crate::api::{MetricChoice, VertexMetric, VertexMetrics};
 use crate::history::{MetricHistory, per_second};
@@ -21,7 +23,9 @@ pub struct Filter<'a> {
 }
 
 /// The three choices that `m` goes through with the one that is on marked, and the filter.
-pub fn filter_note(filter: Filter) -> Line<'static> {
+/// `panel` is where it is the bottom title, for a click on a choice or on the filter;
+/// `None` while a filter is typed elsewhere than in a panel.
+pub fn filter_note(filter: Filter, panel: Option<Rect>) -> Line<'static> {
     let named = match filter.applied {
         MetricChoice::Named(text) => Some(text.as_str()),
         _ => None,
@@ -32,7 +36,20 @@ pub fn filter_note(filter: Filter) -> Line<'static> {
         named.is_some(),
     ];
     let mut note = vec![" m ".into()];
-    for (name, is_on) in ["usual", "custom", "all"].into_iter().zip(is_on) {
+    let panel = panel.filter(|panel| panel.height > 1);
+    // After the corner of the frame and " m ".
+    let mut x = panel.map_or(0, |panel| panel.x.saturating_add(4));
+    let mut record = |width: usize, hit: Hit| {
+        let width = u16::try_from(width).unwrap_or(u16::MAX);
+        if let Some(panel) = panel
+            && x.saturating_add(width) < panel.right()
+        {
+            hits::record(Rect::new(x, panel.bottom() - 1, width, 1), hit);
+        }
+        x = x.saturating_add(width);
+    };
+    for ((name, is_on), choice) in ["usual", "custom", "all"].into_iter().zip(is_on).zip(0..) {
+        record(name.len() + 2, Hit::Metrics(choice));
         note.push(if is_on {
             format!(" {name} ").reversed()
         } else {
@@ -40,6 +57,7 @@ pub fn filter_note(filter: Filter) -> Line<'static> {
         });
     }
     note.push("  /".bold());
+    record(" words of a name ".len() + 3, Hit::Key(KeyCode::Char('/')));
     note.push(match (filter.typing, named) {
         (Some(typed), _) => format!("{typed}█ ").into(),
         (None, Some(text)) if !text.is_empty() => format!("{text}  esc clears ").into(),
@@ -56,7 +74,7 @@ pub fn render(
     (filter, history): (Filter, &MetricHistory),
     scroll: &mut Scroll,
 ) {
-    let block = block.title_bottom(filter_note(filter));
+    let block = block.title_bottom(filter_note(filter, Some(area)));
     if metrics.metrics.is_empty() {
         let text = if metrics.available == 0 {
             "Flink has not reported any metrics of this vertex yet."
@@ -236,10 +254,11 @@ mod tests {
     #[test]
     fn the_note_marks_the_choice_that_is_on_and_shows_the_filter() {
         let note = |applied: MetricChoice, typing: Option<&str>| {
-            let line = filter_note(Filter {
+            let filter = Filter {
                 applied: &applied,
                 typing,
-            });
+            };
+            let line = filter_note(filter, None);
             let on: Vec<String> = line
                 .spans
                 .iter()

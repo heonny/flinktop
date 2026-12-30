@@ -10,7 +10,7 @@ mod tls;
 mod ui;
 mod viewer;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -20,10 +20,11 @@ use clap::Parser;
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
-    KeyModifiers,
+    KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::crossterm::execute;
 use ratatui::widgets::TableState;
+use ui::hits::Hit;
 use ui::{Direction, GraphView, Scroll};
 
 use actions::desk::Desk;
@@ -176,6 +177,8 @@ pub struct App {
     pub flame_mode: FlameMode,
     pub checkpoint_tab: CheckpointTab,
     pub graph: GraphView,
+    /// Switched with `M`: the mouse is left to the terminal, to select and scroll with.
+    leaves_mouse: bool,
     /// The checkpoint just closed, to select again once the history has loaded.
     closed_checkpoint: Option<u64>,
     /// Of the job opened last; `None` until it has loaded, and once it finished or was
@@ -596,6 +599,98 @@ impl App {
             View::Cluster => Focus::Cluster,
             View::JobDetail(watch) => Focus::Job(watch.clone(), self.panel_watch()),
         }
+    }
+
+    /// What a click or a turn of the wheel does: it changes here what is selected or
+    /// shown, and returns the keys that do the rest.
+    fn take_mouse(&mut self, mouse: MouseEvent) -> Vec<KeyCode> {
+        let is_typing = self.metric_input.is_some()
+            || matches!(&self.view, View::Node(view) if view.search_input.is_some());
+        // The actions take keys only: a slip of the hand must not answer a question that
+        // changes a cluster.
+        if self.has_dialog() || is_typing || self.started.is_some() || self.leaves_mouse {
+            return Vec::new();
+        }
+        // As any key does: the warning before quitting is for the next key only.
+        if let Some(desk) = &mut self.desk {
+            desk.is_quitting = false;
+        }
+        let (step, lines) = match mouse.kind {
+            MouseEventKind::ScrollDown => (KeyCode::Down, WHEEL_LINES),
+            MouseEventKind::ScrollUp => (KeyCode::Up, -WHEEL_LINES),
+            MouseEventKind::Down(MouseButton::Left) => return self.click(mouse.column, mouse.row),
+            _ => return Vec::new(),
+        };
+        if ui::hits::is_over_rows(mouse.column, mouse.row) {
+            return vec![step];
+        }
+        match &self.view {
+            View::Jobs => Vec::new(),
+            // Its texts scroll by key. Its list of files has rows only.
+            View::Node(view) if matches!(view.body, node::NodeBody::Text { .. }) => {
+                vec![step; usize::from(WHEEL_LINES.unsigned_abs())]
+            }
+            View::Node(_) => Vec::new(),
+            View::Cluster | View::Analysis | View::JobDetail(_) => {
+                self.panel_scroll.by(lines);
+                Vec::new()
+            }
+        }
+    }
+
+    fn click(&mut self, column: u16, row: u16) -> Vec<KeyCode> {
+        match ui::hits::at(column, row) {
+            Some(Hit::Key(code)) => return vec![code],
+            Some(Hit::View(index)) => {
+                let view = match index {
+                    0 => View::Jobs,
+                    1 => View::Cluster,
+                    _ => View::Analysis,
+                };
+                self.panel_scroll.top = 0;
+                self.is_from_analysis = false;
+                self.view = view;
+            }
+            Some(Hit::VertexTab(tab)) => {
+                self.vertex_tab = tab;
+                self.panel_scroll.top = 0;
+            }
+            Some(Hit::Metrics(choice)) => {
+                self.choose_metrics(match choice {
+                    0 => MetricChoice::Usual,
+                    1 => MetricChoice::Custom,
+                    _ => MetricChoice::Named(String::new()),
+                });
+            }
+            Some(Hit::CheckpointTab(tab)) => {
+                self.checkpoint_tab = tab;
+                self.panel_scroll.top = 0;
+            }
+            Some(Hit::Page(section)) => {
+                if let View::JobDetail(watch) = &self.view
+                    && watch.section != section
+                {
+                    let jid = watch.jid.clone();
+                    self.open(Watch { jid, section });
+                }
+            }
+            Some(Hit::Row(index)) => {
+                let table = match &mut self.view {
+                    View::Jobs => &mut self.table,
+                    View::Cluster => &mut self.cluster_table,
+                    View::Analysis => &mut self.analysis_table,
+                    View::JobDetail(_) => &mut self.detail_table,
+                    View::Node(view) => &mut view.files,
+                };
+                if table.selected() == Some(index) {
+                    return vec![KeyCode::Enter];
+                }
+                table.select(Some(index));
+                self.panel_scroll.top = 0;
+            }
+            Some(Hit::Rows) | None => {}
+        }
+        Vec::new()
     }
 
     /// A job opens on its graph: the whole of it first, then its parts.
@@ -1073,6 +1168,7 @@ fn main() -> anyhow::Result<()> {
         flame_mode: FlameMode::Mixed,
         checkpoint_tab: CheckpointTab::History,
         graph: GraphView::default(),
+        leaves_mouse: false,
         closed_checkpoint: None,
         diagnosis: None,
         cluster_diagnosis: ClusterDiagnosis::default(),
@@ -1172,6 +1268,55 @@ impl Drop for PasteMarks {
     }
 }
 
+/// Has the terminal report clicks and the wheel. Ends with the event loop, also when that
+/// panics, or the shell would get them as text.
+struct MouseCapture(bool);
+
+impl MouseCapture {
+    /// A terminal that cannot do it is no reason to stop: the keys do everything.
+    fn set(&mut self, on: bool) {
+        if on != self.0 {
+            self.0 = on;
+            let _ = report_mouse(on);
+        }
+    }
+}
+
+/// Clicks and the wheel only. crossterm's own capture also asks for every move of the
+/// pointer, each of which would come over the connection and draw the screen again.
+#[cfg(not(windows))]
+fn report_mouse(on: bool) -> std::io::Result<()> {
+    use ratatui::crossterm::style::Print;
+    // Mode 1000 reports buttons and the wheel, 1006 writes them so that columns past 223
+    // work.
+    let modes = if on {
+        "\x1b[?1000h\x1b[?1006h"
+    } else {
+        "\x1b[?1006l\x1b[?1000l"
+    };
+    execute!(std::io::stdout(), Print(modes))
+}
+
+/// The console of Windows has no such modes; crossterm asks it in its own way.
+#[cfg(windows)]
+fn report_mouse(on: bool) -> std::io::Result<()> {
+    use ratatui::crossterm::event::{DisableMouseCapture, EnableMouseCapture};
+    if on {
+        execute!(std::io::stdout(), EnableMouseCapture)
+    } else {
+        execute!(std::io::stdout(), DisableMouseCapture)
+    }
+}
+
+impl Drop for MouseCapture {
+    fn drop(&mut self) {
+        self.set(false);
+    }
+}
+
+/// The lines a text moves by a notch of the wheel.
+const WHEEL_LINES: i16 = 3;
+
 fn is_interrupt_key(key: KeyEvent) -> bool {
     key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL)
 }
@@ -1223,7 +1368,11 @@ fn run(
     // What the poller was last told to load; it starts on the overview by itself.
     let mut focus = Focus::Overview;
     let mut paste_marks = PasteMarks(false);
+    let mut mouse_capture = MouseCapture(false);
+    // Keys that a click or the wheel stands for.
+    let mut clicked: VecDeque<KeyCode> = VecDeque::new();
     loop {
+        mouse_capture.set(!app.leaves_mouse);
         if let Some(desk) = &mut app.desk {
             desk.poll();
             paste_marks.set(desk.dialog.is_some());
@@ -1259,24 +1408,34 @@ fn run(
         if let View::Node(view) = &mut app.view {
             view.poll(interval, fetches);
         }
-        terminal.draw(|frame| ui::draw(frame, app))?;
-        // Derived here and not where views change: a refresh can move the selection to
-        // another vertex, and the first snapshot of a job is what names its vertices. After the
-        // drawing, which is what keeps the scroll position of the Metrics tab within its rows.
-        let wanted = app.focus();
-        if wanted != focus {
-            let _ = commands.send(PollerCommand::Focus(wanted.clone()));
-            focus = wanted;
-        }
-        if let Some(desk) = &mut app.desk {
-            desk.drawn(Instant::now());
+        // The keys of one turn of the wheel are one step to the eye.
+        if clicked.is_empty() {
+            terminal.draw(|frame| ui::draw(frame, app))?;
+            // Derived here and not where views change: a refresh can move the selection to
+            // another vertex, and the first snapshot of a job is what names its vertices.
+            // After the drawing, which is what keeps the scroll position of the Metrics tab
+            // within its rows.
+            let wanted = app.focus();
+            if wanted != focus {
+                let _ = commands.send(PollerCommand::Focus(wanted.clone()));
+                focus = wanted;
+            }
+            if let Some(desk) = &mut app.desk {
+                desk.drawn(Instant::now());
+            }
         }
 
-        if !event::poll(Duration::from_millis(100))? {
-            continue;
-        }
-        let Event::Key(key) = event::read()? else {
-            continue;
+        let key = match clicked.pop_front() {
+            Some(code) => KeyEvent::from(code),
+            None if !event::poll(Duration::from_millis(100))? => continue,
+            None => match event::read()? {
+                Event::Key(key) => key,
+                Event::Mouse(mouse) => {
+                    clicked.extend(app.take_mouse(mouse));
+                    continue;
+                }
+                _ => continue,
+            },
         };
         if key.kind != KeyEventKind::Press {
             continue;
@@ -1311,6 +1470,10 @@ fn run(
         }
         if app.metric_input.is_some() {
             app.type_filter(key, Instant::now());
+            continue;
+        }
+        if key.code == KeyCode::Char('M') && !typing {
+            app.leaves_mouse = !app.leaves_mouse;
             continue;
         }
         if let View::Node(view) = &mut app.view {
@@ -1565,6 +1728,7 @@ mod tests {
             flame_mode: FlameMode::Mixed,
             checkpoint_tab: CheckpointTab::History,
             graph: GraphView::default(),
+            leaves_mouse: false,
             closed_checkpoint: None,
             diagnosis: None,
             cluster_diagnosis: ClusterDiagnosis::default(),
@@ -2180,6 +2344,156 @@ mod tests {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(size.0, size.1)).unwrap();
         terminal.draw(|frame| ui::draw(frame, app)).unwrap();
+    }
+
+    /// Draws the app and returns where each of the texts starts on the screen.
+    fn drawn<const N: usize>(app: &mut App, size: (u16, u16), texts: [&str; N]) -> [(u16, u16); N] {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(size.0, size.1)).unwrap();
+        terminal.draw(|frame| ui::draw(frame, app)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let rows: Vec<String> = (0..size.1)
+            .map(|y| (0..size.0).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect();
+        texts.map(|text| {
+            let found = rows.iter().zip(0..).find_map(|(row, y)| {
+                let column = row.find(text).map(|at| row[..at].chars().count());
+                Some((u16::try_from(column?).unwrap(), y))
+            });
+            found.unwrap_or_else(|| panic!("no {text} in {rows:#?}"))
+        })
+    }
+
+    fn mouse(kind: MouseEventKind, (column, row): (u16, u16)) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    fn click(app: &mut App, at: (u16, u16)) -> Vec<KeyCode> {
+        app.take_mouse(mouse(MouseEventKind::Down(MouseButton::Left), at))
+    }
+
+    #[test]
+    fn a_click_selects_a_card_and_a_second_one_opens_it() {
+        let mut app = app_on_graph((120, 40));
+        let [second, dot] = drawn(&mut app, (120, 40), ["#2 ", "● ●"]);
+
+        assert_eq!(click(&mut app, second), []);
+        assert_eq!(app.detail_table.selected(), Some(1));
+        assert_eq!(
+            click(&mut app, second),
+            [KeyCode::Enter],
+            "as the key opens it"
+        );
+        // The first dot on the map is the first vertex.
+        assert_eq!(click(&mut app, dot), []);
+        assert_eq!(app.detail_table.selected(), Some(0));
+    }
+
+    #[test]
+    fn a_click_on_a_tab_leads_there() {
+        let mut app = app_on_graph((120, 40));
+        let [section, page] = drawn(&mut app, (120, 40), ["2 Checkpoints", "Data Skew"]);
+
+        assert_eq!(click(&mut app, section), [KeyCode::Char('2')], "its number");
+        assert_eq!(click(&mut app, page), []);
+        assert!(matches!(&app.view, View::JobDetail(w) if w.section == JobSection::Skew));
+
+        app.open_with_vertex(JobSection::Vertices);
+        let mut loaded = app.snapshot.take().unwrap();
+        loaded.watched.as_mut().unwrap().watch.section = JobSection::Vertices;
+        app.snapshot = Some(loaded);
+        let [tab] = drawn(&mut app, (120, 40), ["SubTasks"]);
+        assert_eq!(click(&mut app, tab), []);
+        assert_eq!(app.vertex_tab, VertexTab::SubTasks);
+    }
+
+    #[test]
+    fn a_click_chooses_the_metrics_and_starts_a_filter() {
+        let mut app = app_on_graph((120, 40));
+        app.open_with_vertex(JobSection::Vertices);
+        app.vertex_tab = VertexTab::Metrics;
+        let mut loaded = app.snapshot.take().unwrap();
+        loaded.watched.as_mut().unwrap().watch.section = JobSection::Vertices;
+        app.snapshot = Some(loaded);
+        let [custom, all, filter] = drawn(&mut app, (120, 40), ["custom", "all", "/ words"]);
+
+        assert_eq!(click(&mut app, custom), []);
+        assert_eq!(app.metric_choice, MetricChoice::Custom);
+        assert_eq!(click(&mut app, all), []);
+        assert_eq!(app.metric_choice, MetricChoice::Named(String::new()));
+        assert_eq!(
+            click(&mut app, filter),
+            [KeyCode::Char('/')],
+            "as the key does"
+        );
+    }
+
+    #[test]
+    fn the_mouse_is_left_alone_after_it_was_handed_back() {
+        let mut app = app_on_graph((120, 40));
+        let [second] = drawn(&mut app, (120, 40), ["#2 "]);
+        app.leaves_mouse = true;
+        assert_eq!(click(&mut app, second), []);
+        assert_eq!(app.detail_table.selected(), Some(0));
+    }
+
+    #[test]
+    fn a_click_moves_between_the_views_and_selects_a_row() {
+        let mut app = app_with_jobs(&[("a", "RUNNING"), ("b", "RUNNING")]);
+        app.started = None;
+        app.table.select(Some(0));
+        let [second, cluster] = drawn(&mut app, (120, 30), ["b  ", " Cluster "]);
+        let second = (second.0, second.1);
+
+        assert_eq!(click(&mut app, second), []);
+        assert_eq!(app.table.selected(), Some(1));
+        assert_eq!(click(&mut app, second), [KeyCode::Enter]);
+        assert_eq!(
+            click(&mut app, (second.0, second.1 + 3)),
+            [],
+            "no row there"
+        );
+        assert_eq!(app.table.selected(), Some(1));
+
+        assert_eq!(click(&mut app, cluster), []);
+        assert!(matches!(app.view, View::Cluster));
+    }
+
+    #[test]
+    fn the_wheel_moves_the_selection_over_rows_and_else_the_text() {
+        let mut app = app_on_graph((120, 40));
+        let [card, detail] = drawn(&mut app, (120, 40), ["#1 ", "enter for its"]);
+        let down = |at| mouse(MouseEventKind::ScrollDown, at);
+        let up = |at| mouse(MouseEventKind::ScrollUp, at);
+
+        assert_eq!(app.take_mouse(down(card)), [KeyCode::Down]);
+        assert_eq!(app.take_mouse(up(card)), [KeyCode::Up]);
+        assert_eq!(app.take_mouse(down((detail.0, detail.1 + 2))), []);
+        assert_eq!(app.panel_scroll.top, 3);
+        assert_eq!(app.take_mouse(up((detail.0, detail.1 + 2))), []);
+        assert_eq!(app.panel_scroll.top, 0);
+    }
+
+    #[test]
+    fn the_mouse_does_nothing_while_something_is_typed_or_the_start_shows() {
+        let mut app = app_on_graph((120, 40));
+        let [second] = drawn(&mut app, (120, 40), ["#2 "]);
+        app.metric_input = Some(TypedFilter {
+            text: String::new(),
+            before: MetricChoice::default(),
+            changed_at: None,
+        });
+        assert_eq!(click(&mut app, second), []);
+        assert_eq!(app.detail_table.selected(), Some(0));
+        app.metric_input = None;
+        app.started = Some(Instant::now());
+        assert_eq!(click(&mut app, second), []);
+        assert_eq!(app.detail_table.selected(), Some(0));
     }
 
     #[test]

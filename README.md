@@ -178,11 +178,25 @@ it stays `unknown`.
 | `f` | Follow a log: reload it every refresh interval and stay at its end. On the cards of a job's graph: stop or start the flow on the lines |
 | `Esc` / `h` / `←` / `Backspace` | Back one level. `Esc` first ends a search or an investigation, goes back to the usual metrics in the Metrics tab, and quits from the job list. On the cards of a job's graph, `h` and `←` move instead |
 | `r` | Refresh now, including data that is otherwise reused for some seconds; in a node view, reload the open tab |
+| `M` | Leave the mouse to the terminal, or take it again |
 | `q` | Quit; asks for a second press while an action is not over |
 | `Ctrl-C` | Quit at once, from anywhere |
 
 While you type a filter, a search or an answer to the actions dialog, letters are text, and `Esc`
 ends the typing or closes the dialog.
+
+### Mouse
+
+| Mouse | Action |
+|---|---|
+| Click a tab | Go to that view, section of a job, tab of a node, or tab or page of a panel. In the Metrics tab, the choices under the panel and its filter work the same way |
+| Click a row, a card of a job's graph or a dot on its map | Select it. A click on what is selected opens it, as `Enter` does |
+| Wheel | Over a table or the cards of a graph: move the selection. Over a panel or a text: scroll it by three lines |
+
+The actions and their questions take keys only, so that a slip of the hand changes nothing on a
+cluster. While flinktop runs, the terminal gives it the mouse. `M` hands it back to the terminal,
+to select text and scroll as usual, and `M` again takes it. For a single selection you can also
+hold `Shift` while you drag, or `Option` in the macOS Terminal and iTerm2.
 
 Times are relative, such as `3m 04s ago`. Where there is room, the date and time follow in
 the cluster's time zone, as in Flink's logs; Flink tells only the current offset, so times from

@@ -11,6 +11,7 @@ mod exceptions;
 mod fields;
 mod flamegraph;
 mod graph;
+pub mod hits;
 mod investigation;
 mod job;
 mod metrics;
@@ -38,7 +39,9 @@ use crate::node::NodeBody;
 use crate::{App, CheckpointTab, Lang, View, watched_for};
 use advice::Current;
 use clock::Clock;
-use unicode_width::UnicodeWidthChar;
+use hits::Hit;
+use ratatui::crossterm::event::KeyCode;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Secondary text such as labels, ids and key hints. ANSI "bright black" comes from the
 /// terminal theme and nearly matches the background in some dark themes. Color 246 of
@@ -47,6 +50,7 @@ use unicode_width::UnicodeWidthChar;
 const MUTED: Color = Color::Indexed(246);
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
+    hits::clear();
     let [header, body, status] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Fill(1),
@@ -97,6 +101,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 .collect();
             let table = jobs_table(&snapshot.jobs, cells, table_area);
             frame.render_stateful_widget(table, table_area, &mut app.table);
+            record_rows(table_area, &app.table, snapshot.jobs.len());
         }
         (View::Cluster, Some(snapshot)) => {
             let config = loaded_config(snapshot);
@@ -186,14 +191,16 @@ fn loaded_config(snapshot: &Snapshot) -> Option<&ClusterConfig> {
 fn cluster_tabs(frame: &mut Frame, area: Rect, selected: usize, analysis: &Analysis) -> Rect {
     let [tabs, content] =
         Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
+    let titles = [
+        Line::from(" Jobs "),
+        Line::from(" Cluster "),
+        analysis::tab_title(analysis),
+    ];
+    record_tabs(tabs, titles.iter().map(Line::width), (1, 1), Hit::View);
     frame.render_widget(
-        Tabs::new([
-            Line::from(" Jobs "),
-            Line::from(" Cluster "),
-            analysis::tab_title(analysis),
-        ])
-        .select(selected)
-        .highlight_style(Style::new().add_modifier(Modifier::REVERSED)),
+        Tabs::new(titles)
+            .select(selected)
+            .highlight_style(Style::new().add_modifier(Modifier::REVERSED)),
         tabs,
     );
     content
@@ -257,16 +264,18 @@ fn render_job_detail(
         | JobSection::Graph
         | JobSection::Skew => 4,
     };
+    let titles = [
+        Line::from(" 1 Vertices "),
+        Line::from(" 2 Checkpoints "),
+        Line::from(" 3 Exceptions "),
+        diagnosis::tab_title(diagnosis),
+        Line::from(" 5 Job "),
+    ];
+    record_tabs(tabs, titles.iter().map(Line::width), (1, 1), number_key);
     frame.render_widget(
-        Tabs::new([
-            Line::from(" 1 Vertices "),
-            Line::from(" 2 Checkpoints "),
-            Line::from(" 3 Exceptions "),
-            diagnosis::tab_title(diagnosis),
-            Line::from(" 5 Job "),
-        ])
-        .select(tab_index)
-        .highlight_style(Style::new().add_modifier(Modifier::REVERSED)),
+        Tabs::new(titles)
+            .select(tab_index)
+            .highlight_style(Style::new().add_modifier(Modifier::REVERSED)),
         tabs,
     );
 
@@ -319,7 +328,7 @@ fn render_job_detail(
             None => frame.render_widget(message("Loading..."), content),
         },
         JobSection::Graph => {
-            let title = job::tab_bar(section);
+            let title = job::tab_bar(section, content);
             let job = (detail, diagnosis);
             let selected = (vertex_view.clock, selection.selected());
             graph::render(frame, content, title, job, selected, (graph, panel_scroll));
@@ -367,6 +376,7 @@ fn render_vertices(
     let [table_area, panel_area] = Layout::vertical([Constraint::Fill(1); 2]).areas(area);
     let table = vertices_table(detail, diagnosis, table_area);
     frame.render_stateful_widget(table, table_area, selection);
+    record_rows(table_area, selection, detail.vertices.len());
     vertex::render_panel(
         frame,
         panel_area,
@@ -378,10 +388,27 @@ fn render_vertices(
     );
 }
 
-/// Tabs in the title of a panel, switched with `[` and `]`.
-fn panel_tabs<'a>(prefix: String, tabs: &[(&'static str, bool)]) -> Line<'a> {
+/// Tabs in the title of the panel that takes `area`, switched with `[` and `]` or a
+/// click.
+fn panel_tabs<'a>(area: Rect, prefix: String, tabs: &[(&'static str, bool, Hit)]) -> Line<'a> {
+    // After the corner of the frame.
+    let mut x = area
+        .x
+        .saturating_add(1)
+        .saturating_add(width_of(prefix.as_str()));
     let mut spans = vec![Span::raw(prefix)];
-    for (title, is_selected) in tabs {
+    for (index, (title, is_selected, target)) in tabs.iter().enumerate() {
+        // A line between two tabs in place of the space: the row has no cell to spare.
+        if index > 0 {
+            spans.pop();
+            spans.push(Span::raw("│"));
+        }
+        let width = width_of(title);
+        // A panel without room has no title to click on.
+        if area.height > 0 && x.saturating_add(width) < area.right() {
+            hits::record(Rect::new(x, area.y, width, 1), *target);
+        }
+        x = x.saturating_add(width + 1);
         spans.push(if *is_selected {
             title.reversed()
         } else {
@@ -390,6 +417,50 @@ fn panel_tabs<'a>(prefix: String, tabs: &[(&'static str, bool)]) -> Line<'a> {
         spans.push(Span::raw(" "));
     }
     Line::from(spans)
+}
+
+fn width_of(text: &str) -> u16 {
+    u16::try_from(text.width()).unwrap_or(u16::MAX)
+}
+
+/// The key of the tab at that place of a numbered row of tabs.
+fn number_key(index: usize) -> Hit {
+    let digit = u32::try_from(index + 1)
+        .ok()
+        .and_then(|n| char::from_digit(n, 10));
+    Hit::Key(KeyCode::Char(digit.unwrap_or('1')))
+}
+
+/// Says where the tabs are that a `Tabs` widget draws in `area` from titles of these
+/// widths, with `padding` cells on each side of a title and `divider` between two.
+fn record_tabs(
+    area: Rect,
+    widths: impl Iterator<Item = usize>,
+    (padding, divider): (u16, u16),
+    target: impl Fn(usize) -> Hit,
+) {
+    let mut x = area.x;
+    for (index, width) in widths.enumerate() {
+        let width = u16::try_from(width)
+            .unwrap_or(u16::MAX)
+            .saturating_add(2 * padding);
+        if x.saturating_add(width) > area.right() {
+            break;
+        }
+        hits::record(Rect::new(x, area.y, width, 1), target(index));
+        x = x.saturating_add(width).saturating_add(divider);
+    }
+}
+
+/// Says where the rows are of a table with a frame and a header that was just drawn in
+/// `area`, `count` rows long.
+fn record_rows(area: Rect, state: &TableState, count: usize) {
+    let inner = Block::bordered().inner(area);
+    hits::record(inner, Hit::Rows);
+    let lines = (inner.y.saturating_add(1)..inner.bottom()).zip(state.offset()..count);
+    for (y, row) in lines {
+        hits::record(Rect::new(inner.x, y, inner.width, 1), Hit::Row(row));
+    }
 }
 
 fn vertex_label(detail: &JobDetail, vertex_id: &str) -> String {

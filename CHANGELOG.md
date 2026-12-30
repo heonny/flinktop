@@ -16,6 +16,9 @@ options and whatever else README lists as stable from then on.
   While records flow, a bold piece moves along each line, in green, yellow or red by the back
   pressure and busy time at its ends; `f` stops it.
 - `g` in a job opens the graph on the vertex that is selected.
+- The mouse: a click goes to a tab, selects a row, a card of the graph or a dot on its map, and
+  opens what is selected already; the wheel moves the selection or scrolls. The actions take keys
+  only. `M` leaves the mouse to the terminal, to select text and scroll as before.
 - The Metrics tab of a vertex can show all its metrics, as the third choice of `m` after the usual
   and the custom ones. The line under the tab names the three and marks the one that is on.
 

@@ -7,6 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 
 use super::flamegraph;
+use super::hits::Hit;
 use super::metrics::{self, Filter};
 use super::{
     MUTED, backpressure_style, busy_style, clamp_scroll, drilldown, ellipsize, format_ago,
@@ -53,12 +54,7 @@ pub fn render_panel(
         frame.render_widget(Block::bordered(), area);
         return;
     };
-    let title = tab_bar(
-        detail,
-        vertex,
-        view.tab,
-        area.width.saturating_sub(2).into(),
-    );
+    let title = tab_bar(detail, vertex, view.tab, area);
     let block = Block::bordered().title(title);
     let wanted = match view.tab {
         VertexTab::Detail => {
@@ -73,7 +69,7 @@ pub fn render_panel(
     let waiting = match view.tab {
         VertexTab::Metrics => block
             .clone()
-            .title_bottom(metrics::filter_note(view.filter)),
+            .title_bottom(metrics::filter_note(view.filter, Some(area))),
         _ => block.clone(),
     };
     let wanted = (vertex.id.as_str(), &wanted);
@@ -92,25 +88,26 @@ pub fn render_panel(
 
 /// All tabs need 107 columns. On less, the first ones give way so that the selected one
 /// stays in view.
-fn tab_bar<'a>(detail: &JobDetail, vertex: &Vertex, selected: VertexTab, width: usize) -> Line<'a> {
+fn tab_bar<'a>(detail: &JobDetail, vertex: &Vertex, selected: VertexTab, area: Rect) -> Line<'a> {
+    let width = usize::from(area.width.saturating_sub(2));
     let number = format!(" #{} ", vertex_label(detail, &vertex.id));
-    let tabs = VertexTab::ALL.map(|tab| (tab.title(), tab == selected));
+    let tabs = VertexTab::ALL.map(|tab| (tab.title(), tab == selected, Hit::VertexTab(tab)));
     let first = first_tab(&tabs, width.saturating_sub(number.len()));
     let prefix = if first > 0 {
         format!("{number}… ")
     } else {
         number
     };
-    panel_tabs(prefix, &tabs[first..])
+    panel_tabs(area, prefix, &tabs[first..])
 }
 
-fn first_tab(tabs: &[(&'static str, bool)], width: usize) -> usize {
+fn first_tab(tabs: &[(&'static str, bool, Hit)], width: usize) -> usize {
     const MORE: usize = 2;
     let selected = tabs.iter().position(|tab| tab.1).unwrap_or(0);
     let needed = |first: usize| -> usize {
         let titles = tabs[first..=selected].iter();
         let more = if first > 0 { MORE } else { 0 };
-        titles.map(|(title, _)| title.len() + 1).sum::<usize>() + more
+        titles.map(|(title, ..)| title.len() + 1).sum::<usize>() + more
     };
     (0..selected)
         .find(|first| needed(*first) <= width)
@@ -262,7 +259,8 @@ mod tests {
     #[test]
     fn keeps_the_selected_tab_in_view_on_a_narrow_terminal() {
         let first = |selected: VertexTab, width| {
-            let tabs = VertexTab::ALL.map(|tab| (tab.title(), tab == selected));
+            let tabs =
+                VertexTab::ALL.map(|tab| (tab.title(), tab == selected, Hit::VertexTab(tab)));
             first_tab(&tabs, width)
         };
 

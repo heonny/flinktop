@@ -45,6 +45,8 @@ pub fn render(
     frame.render_widget(summary_line(diagnosis, lang, summary.width.into()), summary);
     let table = nodes_table(nodes, diagnosis, table_area);
     frame.render_stateful_widget(table, table_area, selection);
+    // The JobManager, then the TaskManagers.
+    super::record_rows(table_area, selection, 1 + nodes.taskmanagers.len());
 
     let width = usize::from(panel.width.saturating_sub(2));
     let (node, taskmanagers, title, fields) = match selection.selected() {

@@ -46,9 +46,18 @@ pub fn render(frame: &mut Frame, area: Rect, view: &mut NodeView, clock: Clock) 
     .areas(tabs);
     frame.render_widget(Line::from(vec![" ".into(), label]), label_area);
     let style = Style::new().add_modifier(Modifier::REVERSED);
+    let widths = titles.iter().map(|title| title.width());
     let bar = if compact + ROOMY_EXTRA * titles.len() <= usize::from(tab_bar.width) {
+        // A space around each title, and the padding of the widget around that.
+        super::record_tabs(
+            tab_bar,
+            widths.map(|width| width + 2),
+            (1, 1),
+            super::number_key,
+        );
         Tabs::new(titles.iter().map(|title| format!(" {title} ")))
     } else {
+        super::record_tabs(tab_bar, widths, (0, 1), super::number_key);
         Tabs::new(titles).padding("", "").divider(" ")
     };
     frame.render_widget(bar.select(view.tab_index()).highlight_style(style), tab_bar);
@@ -146,6 +155,7 @@ fn render_files(
         .block(block)
         .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED));
     frame.render_stateful_widget(table, area, selection);
+    super::record_rows(area, selection, files.len());
 }
 
 /// The latest runs; the results are HTML files, which the Web Dashboard downloads.
