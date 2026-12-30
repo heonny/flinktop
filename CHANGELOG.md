@@ -4,7 +4,7 @@ What changed for users in each release. Versions follow
 [Semantic Versioning](https://semver.org/); before 1.0, a minor release may change keys,
 options and whatever else README lists as stable from then on.
 
-## Unreleased
+## 0.16.0 - 2026-12-30
 
 ### Added
 
