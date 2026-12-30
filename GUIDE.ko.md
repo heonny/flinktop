@@ -57,6 +57,11 @@ job의 **Vertices** 절을 엽니다. 각 행은 job graph의 vertex 하나이�
 
 ![2번 vertex는 BUSY가 100%이고, 그 앞 1번 vertex는 BP가 높은 모습](docs/img/job-running.png)
 
+갈래가 있는 job에서는 `g`를 눌러 graph를 봅니다. 어느 vertex들이 병목으로 이어지는지 보입니다.
+병목의 카드는 테두리가 빨강이나 노랑이고, 그 병목을 기다리는 카드는 노랑입니다. 카드 사이의
+선에는 레코드를 나누는 방식이 붙어 있으므로, 바쁜 vertex로 들어가는 선이 `HASH`라면 쏠림을
+확인할 key가 그쪽입니다. `Enter`는 선택한 카드를 Vertices 절에서 엽니다.
+
 병목이 무엇을 하느라 바쁜지 보려면 Analysis 화면에서 그 문제를 선택하고 `a`를 누릅니다. 가장
 바쁜 subtask의 thread가 계산 중인지, 외부 시스템 같은 것을 기다리는지 알려 주고, 찾을 수 있으면 코드의 줄도 보여
 줍니다.
@@ -75,7 +80,7 @@ subtask 단위의 질문은 vertex 표 아래 패널이 답합니다. `[`와 `]`
 | Watermarks | event time이 전진하는가. watermark가 가장 낮은 subtask, 또는 다른 subtask에는 있는데 아직 받지 못한 subtask에 표시가 붙습니다. 이 subtask가 이 vertex를 읽는 쪽의 event time을 붙잡습니다. source는 입력 watermark가 없어 탭이 비어 있습니다. |
 | Accumulators | vertex 전체와 subtask별 user accumulator입니다. |
 | Timeline | 각 subtask가 언제 어느 상태에 들어갔는지를 막대로, CREATED부터 RUNNING까지 걸린 시간을 숫자로 보여 줍니다. |
-| Metrics | 지표가 시간에 따라 어떻게 변하는가. 예를 들어 `pendingRecords`는 Kafka source가 얼마나 밀렸는지 보여 줍니다. `/`를 눌러 이름으로 지표를 고릅니다. MAX는 가장 높은 subtask의 값, SUM은 모두 더한 값입니다. `m`을 누르면 job 코드에서 직접 등록한 커스텀 메트릭만 나옵니다. Flink는 이를 따로 표시하지 않아 flinktop이 아는 Flink의 이름을 뺀 것이므로, 흔하지 않은 connector의 메트릭이 섞일 수 있고, 직접 등록했더라도 Flink와 이름이 같으면 빠집니다. 시간, 비율, `...Rate`처럼 더하면 뜻이 없는 것으로 보이는 이름이면 SUM은 `-`입니다. 초당 건수는 더합니다. HISTORY에는 Flink가 값을 모을 때마다, 기본 10초에 한 번 막대가 하나씩 늘고, RANGE는 그 막대들의 가장 낮은 값과 높은 값입니다. 늘기만 하는 카운터는 초당 증가량으로 그리고 `/s`를 붙입니다. 처음 나오기까지 20초쯤 걸립니다. |
+| Metrics | 지표가 시간에 따라 어떻게 변하는가. 예를 들어 `pendingRecords`는 Kafka source가 얼마나 밀렸는지 보여 줍니다. `/`를 누르고 이름에 든 단어를 입력하면, 그 단어가 모두 든 지표가 입력하는 동안 바로 나옵니다. MAX는 가장 높은 subtask의 값, SUM은 모두 더한 값입니다. `m`을 누르면 job 코드에서 직접 등록한 커스텀 메트릭이, 한 번 더 누르면 모든 지표가 나옵니다. Flink는 이를 따로 표시하지 않아 flinktop이 아는 Flink의 이름을 뺀 것이므로, 흔하지 않은 connector의 메트릭이 섞일 수 있고, 직접 등록했더라도 Flink와 이름이 같으면 빠집니다. 시간, 비율, `...Rate`처럼 더하면 뜻이 없는 것으로 보이는 이름이면 SUM은 `-`입니다. 초당 건수는 더합니다. HISTORY에는 Flink가 값을 모을 때마다, 기본 10초에 한 번 막대가 하나씩 늘고, RANGE는 그 막대들의 가장 낮은 값과 높은 값입니다. 늘기만 하는 카운터는 초당 증가량으로 그리고 `/s`를 붙입니다. 처음 나오기까지 20초쯤 걸립니다. |
 | FlameGraph | 바쁜 vertex를 바쁘게 하는 코드는 무엇인가. 가장 긴 막대를 따라 내려가 굵은 행을 찾으세요. 직접 작성한 코드입니다. |
 
 ![Metrics 탭에서 m을 누른 모습: job이 직접 등록한 메트릭 네 개와 그 변화](docs/img/metrics.png)

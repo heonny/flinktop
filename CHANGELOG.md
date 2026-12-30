@@ -4,6 +4,31 @@ What changed for users in each release. Versions follow
 [Semantic Versioning](https://semver.org/); before 1.0, a minor release may change keys,
 options and whatever else README lists as stable from then on.
 
+## Unreleased
+
+### Added
+
+- The job graph as cards: one for each vertex with its state, parallelism, BUSY and BP, a column
+  for each stage of the flow, and lines that name how the records are distributed. The cause of a
+  bottleneck and the vertices that wait for it stand out by the color of their frame. The arrows or
+  `h` `j` `k` `l` move between the cards, the panel under them shows the selected vertex, and
+  `Enter` opens it in the Vertices section. A map shows the whole of a graph larger than the screen.
+- `g` in a job opens the graph on the vertex that is selected.
+- The Metrics tab of a vertex can show all its metrics, as the third choice of `m` after the usual
+  and the custom ones. The line under the tab names the three and marks the one that is on.
+
+### Changed
+
+- A filter in the Metrics tab narrows the metrics down while it is typed, and keeps those that
+  have every word of it in their name. Enter keeps it and Esc undoes it. Before, it applied on
+  Enter only and looked for the whole text.
+- A filter or `m` in the Metrics tab reaches every metric that matches, where it showed the first
+  30 before. The values load for the rows on screen.
+- Esc in the Metrics tab goes back to the usual metrics first, and leaves the job when they are
+  shown.
+- The Graph page of the Job section shows the cards first. `m` switches to the list that it showed
+  before, which also appears where the cards do not fit.
+
 ## 0.15.0 - 2026-12-30
 
 ### Added

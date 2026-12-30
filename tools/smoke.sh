@@ -63,6 +63,12 @@ for tab in SubTasks Attempts TaskManagers BackPressure Watermarks Accumulators T
 done
 press ']'
 expect "vertex Metrics" 'numRecordsOutPerSecond +[0-9]'
+press m m
+expect "all metrics" 'lines 1-[0-9]+ of [0-9]+'
+press / b u s y
+expect "a metric filter while it is typed" 'accumulateBusyTimeMs +[0-9]'
+press Enter Escape
+expect "the usual metrics after Esc" 'numRecordsOutPerSecond +[0-9]'
 press ']'
 expect "vertex FlameGraph" 'Flame graphs are off'
 press 2
@@ -82,7 +88,13 @@ expect "job configuration" 'Restart strategy'
 press ']'
 expect "job accumulators" 'no user accumulators'
 press ']'
-expect "job graph" '● +#1 Source'
+expect "job graph" '┏ #1 Source'
+press l Enter
+expect "vertex opened from the graph" '#2 Detail'
+press g
+expect "job graph on that vertex" '┏ #2 '
+press m
+expect "job graph as a list" '● +#1 Source'
 press ']'
 expect "data skew" '[0-9]+% +[0-9.]+[kM]?/[0-9.]+[kM]?'
 press Escape Tab

@@ -58,7 +58,13 @@ impl MetricHistory {
             self.clear();
             self.vertex = (jid.to_owned(), vertex_id.to_owned());
         }
-        let has_changed = self.last != current;
+        // A metric whose value was not loaded, before or now, says nothing about a change.
+        let has_changed = self.recorded_at.is_none()
+            || self
+                .last
+                .iter()
+                .zip(&current)
+                .any(|(was, is)| matches!((was.1, is.1), (Some(was), Some(is)) if was != is));
         let unchanged = self
             .collected_every
             .map_or(UNCHANGED.0, |every| every.mul_f64(1.5))
@@ -68,6 +74,15 @@ impl MetricHistory {
                 .recorded_at
                 .is_some_and(|at| now.duration_since(at) < unchanged)
         {
+            // A row that has scrolled in starts its chart now, not with the next sample of all.
+            for (metric, last) in metrics.metrics.iter().zip(&mut self.last) {
+                if let Some(value) = metric.overall()
+                    && !self.series.contains_key(&metric.name)
+                {
+                    self.series.insert(metric.name.clone(), vec![(now, value)]);
+                    last.1 = Some(value);
+                }
+            }
             return;
         }
         // The first sample is no change: it was collected some unknown time before.
@@ -135,6 +150,42 @@ mod tests {
 
     fn values(history: &MetricHistory, name: &str) -> Vec<f64> {
         history.of(name).iter().map(|(_, value)| *value).collect()
+    }
+
+    #[test]
+    fn a_value_that_scrolls_out_of_what_is_loaded_is_no_change() {
+        let mut history = MetricHistory::default();
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        history.record("j", "v", &metrics(&["a", "b"], 1.0), at(0));
+        history.record("j", "v", &metrics(&["a", "b"], 2.0), at(10));
+
+        let mut scrolled = metrics(&["a", "b"], 2.0);
+        (scrolled.metrics[1].max, scrolled.metrics[1].sum) = (None, None);
+        history.record("j", "v", &scrolled, at(11));
+        history.record("j", "v", &metrics(&["a", "b"], 3.0), at(20));
+
+        assert_eq!(history.collected_every, Some(Duration::from_secs(10)));
+        assert_eq!(values(&history, "b"), [1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn a_row_that_scrolls_in_starts_its_chart_at_once() {
+        let mut history = MetricHistory::default();
+        let start = Instant::now();
+        let mut first_rows = metrics(&["a", "b"], 1.0);
+        (first_rows.metrics[1].max, first_rows.metrics[1].sum) = (None, None);
+        let mut last_rows = metrics(&["a", "b"], 5.0);
+        (last_rows.metrics[0].max, last_rows.metrics[0].sum) = (None, None);
+        history.record("j", "v", &first_rows, start);
+
+        history.record("j", "v", &last_rows, start + Duration::from_secs(1));
+        history.record("j", "v", &last_rows, start + Duration::from_secs(2));
+
+        assert_eq!(
+            (values(&history, "a"), values(&history, "b")),
+            (vec![1.0], vec![5.0])
+        );
     }
 
     #[test]

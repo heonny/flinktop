@@ -1,5 +1,7 @@
 //! Metrics of a vertex, chosen by a filter on their names.
 
+use std::ops::Range;
+
 use super::{AggregatedMetric, Client, encode_segment};
 
 /// Which metrics of a vertex to show.
@@ -9,8 +11,19 @@ pub enum MetricChoice {
     Usual,
     /// Those that the job registers itself.
     Custom,
-    /// Those with this text in their name.
+    /// Those with every word of this text in their name, which is all of them when it is empty.
     Named(String),
+}
+
+impl MetricChoice {
+    /// What `m` shows next. A filter by name is left for the usual ones.
+    pub fn next(&self) -> Self {
+        match self {
+            Self::Usual => Self::Custom,
+            Self::Custom => Self::Named(String::new()),
+            Self::Named(_) => Self::Usual,
+        }
+    }
 }
 
 /// Shown as the usual ones, in this order.
@@ -139,6 +152,14 @@ const CURRENT: [&str; 15] = [
 /// A vertex can have hundreds.
 const MOST_AT_ONCE: usize = 30;
 
+/// The rows whose values one refresh loads. They start up to 9 rows above the first on screen,
+/// so a panel of up to 51 rows has all its values.
+// ponytail: a taller panel shows `…` in its last rows; pass the rows on screen to load by them.
+const ROWS_AT_ONCE: usize = 2 * MOST_AT_ONCE;
+
+/// Long names fit fewer into a request than `MOST_AT_ONCE`, so the rows can take more than two.
+const MOST_REQUESTS: usize = 6;
+
 /// The names go into the URL. Flink answers 404 when the first line of a request is longer
 /// than 4096 bytes (seen on 2.3.1), and the path takes some of that.
 const LONGEST_QUERY: usize = 3500;
@@ -163,9 +184,9 @@ fn query(names: &[&str]) -> (String, usize) {
 
 #[derive(Debug, Default)]
 pub struct VertexMetrics {
+    /// All that are chosen, of which only those in `loaded` have their values.
     pub metrics: Vec<VertexMetric>,
-    /// How many are chosen, of which only the first are loaded.
-    pub matching: usize,
+    pub loaded: Range<usize>,
     /// How many metrics the vertex has; 0 until Flink has collected any.
     pub available: usize,
 }
@@ -277,10 +298,14 @@ fn choose<'a>(available: &'a [String], choice: &MetricChoice) -> Vec<&'a str> {
                 .collect();
         }
         MetricChoice::Custom => names().filter(|name| is_custom(name)).collect(),
-        MetricChoice::Named(part) => {
-            let part = part.to_lowercase();
+        MetricChoice::Named(text) => {
+            let text = text.to_lowercase();
+            let words: Vec<&str> = text.split_whitespace().collect();
             names()
-                .filter(|name| name.to_lowercase().contains(&part))
+                .filter(|name| {
+                    let name = name.to_lowercase();
+                    words.iter().all(|word| name.contains(word))
+                })
                 .collect()
         }
     };
@@ -289,35 +314,47 @@ fn choose<'a>(available: &'a [String], choice: &MetricChoice) -> Vec<&'a str> {
 }
 
 impl Client {
-    /// `vertex` is the path of the vertex.
+    /// `vertex` is the path of the vertex, and `first_row` the first of the chosen metrics
+    /// whose value is wanted.
     pub(super) fn vertex_metrics(
         &self,
         vertex: &str,
         choice: &MetricChoice,
+        first_row: usize,
     ) -> anyhow::Result<VertexMetrics> {
         let path = format!("{vertex}/subtasks/metrics");
         let available: Vec<AggregatedMetric> = self.get(&path)?;
         let available: Vec<String> = available.into_iter().map(|metric| metric.id).collect();
-        let mut chosen = choose(&available, choice);
-        let matching = chosen.len();
-        let (query, count) = query(&chosen);
-        chosen.truncate(count);
-        let mut metrics = Vec::new();
-        if !chosen.is_empty() {
+        let chosen = choose(&available, choice);
+        let mut metrics: Vec<VertexMetric> = chosen
+            .iter()
+            .map(|name| VertexMetric {
+                name: (*name).to_owned(),
+                max: None,
+                sum: None,
+            })
+            .collect();
+        let first_row = first_row.min(chosen.len());
+        let mut loaded = first_row..first_row;
+        for _ in 0..MOST_REQUESTS {
+            let wanted = ROWS_AT_ONCE - loaded.len();
+            let rest = &chosen[loaded.end..];
+            let (query, count) = query(&rest[..rest.len().min(wanted)]);
+            if count == 0 {
+                break;
+            }
             let values: Vec<AggregatedMetric> =
                 self.get(&format!("{path}?get={query}&agg=max,sum"))?;
-            metrics.extend(chosen.iter().map(|name| {
-                let value = values.iter().find(|value| value.id == *name);
-                VertexMetric {
-                    name: (*name).to_owned(),
-                    max: value.and_then(|v| v.max),
-                    sum: value.and_then(|v| v.sum),
-                }
-            }));
+            for metric in &mut metrics[loaded.end..loaded.end + count] {
+                let value = values.iter().find(|value| value.id == metric.name);
+                metric.max = value.and_then(|v| v.max);
+                metric.sum = value.and_then(|v| v.sum);
+            }
+            loaded.end += count;
         }
         Ok(VertexMetrics {
             metrics,
-            matching,
+            loaded,
             available: available.len(),
         })
     }
@@ -354,6 +391,82 @@ mod tests {
     }
 
     #[test]
+    fn a_filter_wants_each_of_its_words_and_none_wants_all() {
+        let available = ["Kafka.partition.lag", "Kafka.offset", "numLagging"].map(str::to_owned);
+        let named = |text: &str| choose(&available, &MetricChoice::Named(text.into()));
+
+        assert_eq!(named("lag KAFKA"), ["Kafka.partition.lag"]);
+        assert_eq!(named("kafka.partition lag"), ["Kafka.partition.lag"]);
+        assert!(named("kafka nothing").is_empty());
+        assert_eq!(named("  ").len(), 3);
+    }
+
+    #[test]
+    fn long_names_take_more_requests_for_the_same_rows() {
+        let names: Vec<String> = (0..70)
+            .map(|n| format!("m{n:02}{}", "x".repeat(200)))
+            .collect();
+        let listed: Vec<String> = names.iter().map(|n| format!(r#"{{"id":"{n}"}}"#)).collect();
+        let list: &'static str = format!("[{}]", listed.join(",")).leak();
+        let mut bodies = vec![("/v/subtasks/metrics", list)];
+        let mut asked = 0;
+        while asked < ROWS_AT_ONCE {
+            let (query, count) = query(
+                &names[asked..ROWS_AT_ONCE]
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+            );
+            assert!(count < MOST_AT_ONCE);
+            let path: &'static str = format!("/v/subtasks/metrics?get={query}&agg=max,sum").leak();
+            bodies.push((path, "[]"));
+            asked += count;
+        }
+        let client = serve(bodies.leak());
+
+        let loaded = client
+            .vertex_metrics("/v", &MetricChoice::Named(String::new()), 0)
+            .unwrap();
+
+        assert_eq!(loaded.loaded, 0..ROWS_AT_ONCE);
+    }
+
+    #[test]
+    fn loads_the_values_from_the_first_row_on_in_two_requests() {
+        let names: Vec<String> = (0..100).map(|n| format!("m{n:03}")).collect();
+        let listed: Vec<String> = names.iter().map(|n| format!(r#"{{"id":"{n}"}}"#)).collect();
+        // `serve` keeps what it answers for as long as its thread runs.
+        let values = |rows: Range<usize>| -> (&'static str, &'static str) {
+            let asked = names[rows.clone()].join(",");
+            let answer: Vec<String> = names[rows]
+                .iter()
+                .map(|n| format!(r#"{{"id":"{n}","max":1.0,"sum":2.0}}"#))
+                .collect();
+            (
+                format!("/v/subtasks/metrics?get={asked}&agg=max,sum").leak(),
+                format!("[{}]", answer.join(",")).leak(),
+            )
+        };
+        let list: &'static str = format!("[{}]", listed.join(",")).leak();
+        let bodies = vec![
+            ("/v/subtasks/metrics", list),
+            values(20..50),
+            values(50..80),
+        ];
+        let client = serve(bodies.leak());
+
+        let loaded = client
+            .vertex_metrics("/v", &MetricChoice::Named(String::new()), 20)
+            .unwrap();
+
+        assert_eq!((loaded.metrics.len(), loaded.loaded.clone()), (100, 20..80));
+        assert_eq!(loaded.metrics[19].max, None);
+        assert_eq!(loaded.metrics[20].max, Some(1.0));
+        assert_eq!(loaded.metrics[79].sum, Some(2.0));
+        assert_eq!(loaded.metrics[80].max, None);
+    }
+
+    #[test]
     fn keeps_a_request_within_what_flink_accepts() {
         let long = "KafkaSource[1].topic.partition".repeat(5);
         let (longest, count) = query(&vec![long.as_str(); 100]);
@@ -377,10 +490,11 @@ mod tests {
         ]);
 
         let loaded = client
-            .vertex_metrics("/v", &MetricChoice::Named("join".into()))
+            .vertex_metrics("/v", &MetricChoice::Named("join".into()), 0)
             .unwrap();
 
-        assert_eq!((loaded.matching, loaded.available), (1, 2));
+        assert_eq!((loaded.metrics.len(), loaded.available), (1, 2));
+        assert_eq!(loaded.loaded, 0..1);
         assert_eq!(loaded.metrics[0].overall(), Some(7.0));
     }
 

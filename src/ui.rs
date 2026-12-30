@@ -18,6 +18,8 @@ mod node;
 mod start;
 mod vertex;
 
+pub use graph::{Direction, GraphView, step as graph_step};
+
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ratatui::Frame;
@@ -28,8 +30,8 @@ use ratatui::widgets::{Block, Paragraph, Row, Table, TableState, Tabs, Wrap};
 
 use crate::analysis::Analysis;
 use crate::api::{
-    ClusterConfig, ClusterOverview, Job, JobDetail, JobSection, LoadedPanel, Snapshot, Vertex,
-    VertexTab, Watch, WatchedJob,
+    ClusterConfig, ClusterOverview, Job, JobDetail, JobSection, LoadedPanel, MetricChoice,
+    Snapshot, Vertex, VertexTab, Watch, WatchedJob,
 };
 use crate::diagnosis::{BACKPRESSURE_HIGH, BACKPRESSURE_LOW, BUSY_HIGH, Diagnosis};
 use crate::node::NodeBody;
@@ -153,7 +155,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                         tab: app.vertex_tab,
                         filter: metrics::Filter {
                             applied: &app.metric_choice,
-                            typing: app.metric_input.as_deref(),
+                            typing: app.metric_input.as_ref().map(|typed| typed.text.as_str()),
                         },
                         history: &app.metric_history,
                         flame_mode: app.flame_mode,
@@ -161,7 +163,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                     },
                     app.checkpoint_tab,
                 ),
-                &mut app.detail_table,
+                (&mut app.detail_table, &mut app.graph),
                 &mut app.panel_scroll,
             ),
             None => frame.render_widget(message(format!("Loading job {}...", watch.jid)), body),
@@ -209,7 +211,7 @@ fn render_job_detail(
     watched: &WatchedJob,
     (diagnosis, config, lang): (Option<&Diagnosis>, Option<&ClusterConfig>, Lang),
     (vertex_view, checkpoint_tab): (vertex::PanelView, CheckpointTab),
-    selection: &mut TableState,
+    (selection, graph): (&mut TableState, &mut GraphView),
     panel_scroll: &mut Scroll,
 ) {
     let loaded = match &watched.loaded {
@@ -318,7 +320,9 @@ fn render_job_detail(
         },
         JobSection::Graph => {
             let title = job::tab_bar(section);
-            graph::render(frame, content, title, detail, diagnosis, panel_scroll);
+            let job = (detail, diagnosis);
+            let selected = (vertex_view.clock, selection.selected());
+            graph::render(frame, content, title, job, selected, (graph, panel_scroll));
         }
         JobSection::Configuration | JobSection::Accumulators | JobSection::Skew => match &loaded
             .page
@@ -721,28 +725,41 @@ fn status_line(app: &App) -> Line<'_> {
             ..
         }) => match (app.vertex_tab, &app.metric_input) {
             (VertexTab::Metrics, Some(_)) => {
-                " type part of a name  enter apply, empty for the usual ones  esc cancel "
+                " type words of a name  enter keep  esc undo "
+            }
+            (VertexTab::Metrics, None) if app.metric_choice != MetricChoice::Usual => {
+                " esc usual metrics  j/k move  [ ] panel tab  / filter  m usual, custom, all  pgup/pgdn panel  q quit  r refresh "
             }
             (VertexTab::Metrics, None) => {
-                " esc back  j/k move  [ ] panel tab  / filter  m custom  pgup/pgdn panel  q quit  r refresh "
+                " esc back  j/k move  [ ] panel tab  / filter  m usual, custom, all  pgup/pgdn panel  q quit  r refresh "
             }
             (VertexTab::FlameGraph, _) => {
                 " esc back  j/k move  [ ] panel tab  m mode  pgup/pgdn panel  q quit  r refresh "
             }
             _ => {
-                " esc back  tab section  j/k move  [ ] panel tab  pgup/pgdn panel  q quit  r refresh "
+                " esc back  tab section  j/k move  [ ] panel tab  pgup/pgdn panel  g graph  q quit  r refresh "
             }
         },
         View::JobDetail(Watch {
             section: JobSection::Diagnosis,
             ..
-        }) => " esc back  tab section  j/k pgup/pgdn scroll  q quit  r refresh ",
+        }) => " esc back  tab section  j/k pgup/pgdn scroll  g graph  q quit  r refresh ",
         View::JobDetail(Watch {
-            section: JobSection::Configuration | JobSection::Accumulators | JobSection::Graph | JobSection::Skew,
+            section: JobSection::Graph,
             ..
-        }) => " esc back  tab section  j/k pgup/pgdn scroll  [ ] page  q quit  r refresh ",
+        }) if app.graph.has_cards() => {
+            " esc back  arrows/hjkl move  enter vertex  m list  [ ] page  pgup/pgdn panel  q quit  r refresh "
+        }
+        View::JobDetail(Watch {
+            section: JobSection::Graph,
+            ..
+        }) => " esc back  tab section  j/k pgup/pgdn scroll  m cards  [ ] page  q quit  r refresh ",
+        View::JobDetail(Watch {
+            section: JobSection::Configuration | JobSection::Accumulators | JobSection::Skew,
+            ..
+        }) => " esc back  tab section  j/k pgup/pgdn scroll  [ ] page  g graph  q quit  r refresh ",
         View::JobDetail(_) => {
-            " esc back  tab section  j/k move  pgup/pgdn panel  q quit  r refresh "
+            " esc back  tab section  j/k move  pgup/pgdn panel  g graph  q quit  r refresh "
         }
     }
     .fg(MUTED);

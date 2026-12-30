@@ -1,5 +1,5 @@
-//! The job graph as text: one row per vertex in the order data flows, with lanes for the
-//! edges to its left, as `git log --graph` draws commits.
+//! The job graph, as cards or as a list. The list has one row per vertex in the order data
+//! flows, with lanes for the edges to its left, as `git log --graph` draws commits.
 
 use std::collections::BTreeSet;
 
@@ -11,13 +11,75 @@ use ratatui::widgets::{Block, Row};
 
 use super::drilldown::{ScrollTable, render_scroll_table};
 use super::{
-    Scroll, backpressure_style, busy_style, column_widths, diagnosis, fitted_row, inputs_cell,
-    ratio_span, state_style,
+    Scroll, backpressure_style, busy_style, clock::Clock, column_widths, diagnosis, fitted_row,
+    inputs_cell, ratio_span, state_style,
 };
 use crate::api::JobDetail;
 use crate::diagnosis::Diagnosis;
 
+mod cards;
+mod layout;
+
+pub use layout::Direction;
+
+/// How the Graph page shows the job, and which part of a large graph.
+#[derive(Default)]
+pub struct GraphView {
+    /// Chosen with `m` in place of the cards.
+    pub is_list: bool,
+    /// The top left cell of the cards on screen.
+    origin: (usize, usize),
+    /// Whether the cards were drawn last; on a small screen the list takes their place.
+    has_cards: bool,
+}
+
+impl GraphView {
+    /// Whether the keys move between cards rather than scroll the list.
+    pub fn has_cards(&self) -> bool {
+        self.has_cards
+    }
+}
+
+/// The vertex a key leads to from the selected one.
+pub fn step(detail: &JobDetail, selected: usize, direction: Direction) -> Option<usize> {
+    dag(detail).step(selected, direction)
+}
+
+fn dag(detail: &JobDetail) -> layout::Dag {
+    layout::Dag::new(&inputs(detail))
+}
+
+/// The inputs of each vertex by index.
+fn inputs(detail: &JobDetail) -> Vec<BTreeSet<usize>> {
+    let inputs_of = |vertex: &crate::api::Vertex| {
+        let inputs = detail.inputs_of(&vertex.id).iter();
+        inputs
+            .filter_map(|input| Some(detail.vertex_number(&input.id)? - 1))
+            .collect()
+    };
+    detail.vertices.iter().map(inputs_of).collect()
+}
+
 pub fn render(
+    frame: &mut Frame,
+    area: Rect,
+    title: Line<'static>,
+    (detail, diagnosis): (&JobDetail, Option<&Diagnosis>),
+    (clock, selected): (Clock, Option<usize>),
+    (view, scroll): (&mut GraphView, &mut Scroll),
+) {
+    let (width, height) = cards::MIN_SIZE;
+    view.has_cards = !view.is_list && area.width >= width && area.height >= height;
+    if view.has_cards {
+        let job = (detail, diagnosis);
+        let state = (&mut view.origin, scroll);
+        cards::render(frame, area, title, job, (clock, selected), state);
+    } else {
+        render_list(frame, area, title, detail, diagnosis, scroll);
+    }
+}
+
+fn render_list(
     frame: &mut Frame,
     area: Rect,
     title: Line<'static>,
@@ -25,17 +87,7 @@ pub fn render(
     diagnosis: Option<&Diagnosis>,
     scroll: &mut Scroll,
 ) {
-    let edges: Vec<BTreeSet<usize>> = detail
-        .vertices
-        .iter()
-        .map(|vertex| {
-            let inputs = detail.inputs_of(&vertex.id).iter();
-            inputs
-                .filter_map(|input| Some(detail.vertex_number(&input.id)? - 1))
-                .collect()
-        })
-        .collect();
-    let drawn = draw(&edges);
+    let drawn = draw(&inputs(detail));
     let gutter = drawn.iter().map(|row| row.lanes.chars().count()).max();
     let gutter = u16::try_from(gutter.unwrap_or(0)).unwrap_or(u16::MAX);
     let widths = vec![

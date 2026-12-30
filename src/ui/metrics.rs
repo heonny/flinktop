@@ -20,19 +20,32 @@ pub struct Filter<'a> {
     pub typing: Option<&'a str>,
 }
 
-pub fn filter_note(filter: Filter, shown: Option<(usize, usize)>) -> Line<'static> {
-    if let Some(input) = filter.typing {
-        return Line::from(vec![" /".bold(), input.to_owned().into(), "█ ".into()]);
-    }
-    let count = match shown {
-        Some((shown, matching)) if shown < matching => format!(", first {shown} of {matching}"),
-        _ => String::new(),
+/// The three choices that `m` goes through with the one that is on marked, and the filter.
+pub fn filter_note(filter: Filter) -> Line<'static> {
+    let named = match filter.applied {
+        MetricChoice::Named(text) => Some(text.as_str()),
+        _ => None,
     };
-    Line::from(match filter.applied {
-        MetricChoice::Usual => " / to choose others by name, m for custom ones ".to_owned(),
-        MetricChoice::Custom => format!(" custom metrics{count}, m for the usual ones "),
-        MetricChoice::Named(part) => format!(" filter: {part}{count} "),
-    })
+    let is_on = [
+        *filter.applied == MetricChoice::Usual,
+        *filter.applied == MetricChoice::Custom,
+        named.is_some(),
+    ];
+    let mut note = vec![" m ".into()];
+    for (name, is_on) in ["usual", "custom", "all"].into_iter().zip(is_on) {
+        note.push(if is_on {
+            format!(" {name} ").reversed()
+        } else {
+            format!(" {name} ").dim()
+        });
+    }
+    note.push("  /".bold());
+    note.push(match (filter.typing, named) {
+        (Some(typed), _) => format!("{typed}█ ").into(),
+        (None, Some(text)) if !text.is_empty() => format!("{text}  esc clears ").into(),
+        _ => " words of a name ".dim(),
+    });
+    Line::from(note)
 }
 
 pub fn render(
@@ -43,15 +56,14 @@ pub fn render(
     (filter, history): (Filter, &MetricHistory),
     scroll: &mut Scroll,
 ) {
-    let shown = metrics.metrics.len();
-    let block = block.title_bottom(filter_note(filter, Some((shown, metrics.matching))));
+    let block = block.title_bottom(filter_note(filter));
     if metrics.metrics.is_empty() {
         let text = if metrics.available == 0 {
             "Flink has not reported any metrics of this vertex yet."
         } else if *filter.applied == MetricChoice::Custom {
             "No custom metrics found in this vertex. Another may have some: j and k select it."
         } else {
-            "No metric has this in its name."
+            "No metric has all of these words in its name."
         };
         let text = Paragraph::new(text).wrap(Wrap { trim: true });
         frame.render_widget(text.block(block), area);
@@ -66,13 +78,18 @@ pub fn render(
     ];
     let columns = column_widths(area, &widths);
     let history_width = columns.last().copied().unwrap_or(0);
-    let rows = metrics.metrics.iter().map(|metric| {
+    let rows = metrics.metrics.iter().enumerate().map(|(row, metric)| {
         let sum = metric.sum.filter(|_| metric.is_additive());
         let (range, chart) = history_text(metric, history, history_width.into());
+        // A row that scrolls in faster than its value arrives.
+        let value = |value| match metrics.loaded.contains(&row) {
+            true => value_text(metric, value),
+            false => "…".to_owned(),
+        };
         let cells = [
             Span::raw(name_end(&metric.name, columns[0].into())),
-            Span::raw(value_text(metric, metric.max)),
-            Span::raw(value_text(metric, sum)),
+            Span::raw(value(metric.max)),
+            Span::raw(value(sum)),
             Span::raw(range),
             chart.cyan(),
         ];
@@ -184,6 +201,10 @@ fn short(value: f64) -> String {
 mod tests {
     use std::time::Duration;
 
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::style::Modifier;
+
     use super::*;
 
     #[test]
@@ -210,6 +231,74 @@ mod tests {
             now += Duration::from_secs(20);
         }
         history_text(&metric(0.0), &history, 4)
+    }
+
+    #[test]
+    fn the_note_marks_the_choice_that_is_on_and_shows_the_filter() {
+        let note = |applied: MetricChoice, typing: Option<&str>| {
+            let line = filter_note(Filter {
+                applied: &applied,
+                typing,
+            });
+            let on: Vec<String> = line
+                .spans
+                .iter()
+                .filter(|span| span.style.add_modifier.contains(Modifier::REVERSED))
+                .map(|span| span.content.trim().to_owned())
+                .collect();
+            (on.join(","), line.to_string())
+        };
+
+        assert_eq!(note(MetricChoice::Usual, None).0, "usual");
+        assert_eq!(note(MetricChoice::Custom, None).0, "custom");
+        let (on, text) = note(MetricChoice::Named(String::new()), None);
+        assert_eq!((on.as_str(), text.contains("esc clears")), ("all", false));
+        let (on, text) = note(MetricChoice::Named("kafka lag".into()), None);
+        assert_eq!(on, "all");
+        assert!(text.ends_with("/kafka lag  esc clears "), "{text}");
+        let (_, text) = note(MetricChoice::Named("kafka".into()), Some("kafka l"));
+        assert!(text.ends_with("/kafka l█ "), "{text}");
+    }
+
+    #[test]
+    fn a_value_that_is_not_loaded_yet_is_left_open() {
+        let metric = |name: &str| VertexMetric {
+            name: name.into(),
+            max: Some(1.0),
+            sum: Some(1.0),
+        };
+        let metrics = VertexMetrics {
+            metrics: vec![metric("loaded"), metric("waiting")],
+            loaded: 0..1,
+            available: 2,
+        };
+        let filter = Filter {
+            applied: &MetricChoice::Named(String::new()),
+            typing: None,
+        };
+        let mut terminal = Terminal::new(TestBackend::new(60, 6)).unwrap();
+        terminal
+            .draw(|frame| {
+                let context = (filter, &MetricHistory::default());
+                let (area, block) = (frame.area(), Block::bordered());
+                render(
+                    frame,
+                    area,
+                    block,
+                    &metrics,
+                    context,
+                    &mut Scroll::default(),
+                );
+            })
+            .unwrap();
+        let screen = terminal.backend().to_string();
+        let row = |name: &str| screen.lines().find(|line| line.contains(name)).unwrap();
+
+        assert!(row("loaded").contains(" 1 "), "{screen}");
+        assert!(
+            row("waiting").contains("…") && !row("waiting").contains(" 1 "),
+            "{screen}"
+        );
     }
 
     #[test]

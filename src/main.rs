@@ -24,7 +24,7 @@ use ratatui::crossterm::event::{
 };
 use ratatui::crossterm::execute;
 use ratatui::widgets::TableState;
-use ui::Scroll;
+use ui::{Direction, GraphView, Scroll};
 
 use actions::desk::Desk;
 use actions::{Actions, Target};
@@ -136,6 +136,23 @@ pub struct ScannedJob {
     at: Instant,
 }
 
+/// How long the typing of a metric filter has to pause before Flink is asked for what it
+/// matches.
+const TYPING_PAUSE: Duration = Duration::from_millis(250);
+
+/// The values of the Metrics tab are loaded from a row that moves in steps of this many, so
+/// that scrolling by a row does not ask Flink again each time.
+const METRIC_ROWS_STEP: usize = 10;
+
+/// A metric filter while it is typed.
+pub struct TypedFilter {
+    pub text: String,
+    /// What Esc goes back to.
+    before: MetricChoice,
+    /// When the text last changed, until the metrics that it matches are asked for.
+    changed_at: Option<Instant>,
+}
+
 pub struct App {
     pub url: String,
     pub view: View,
@@ -154,10 +171,11 @@ pub struct App {
     /// Which metrics of a vertex to show; kept across vertices.
     pub metric_choice: MetricChoice,
     /// The filter being typed after `/`, until Enter or Esc.
-    pub metric_input: Option<String>,
+    pub metric_input: Option<TypedFilter>,
     pub metric_history: MetricHistory,
     pub flame_mode: FlameMode,
     pub checkpoint_tab: CheckpointTab,
+    pub graph: GraphView,
     /// The checkpoint just closed, to select again once the history has loaded.
     closed_checkpoint: Option<u64>,
     /// Of the job opened last; `None` until it has loaded, and once it finished or was
@@ -562,8 +580,8 @@ impl App {
             JobSection::Diagnosis
             | JobSection::Configuration
             | JobSection::Accumulators
-            | JobSection::Graph
             | JobSection::Skew => true,
+            JobSection::Graph => !self.graph.has_cards(),
             JobSection::Checkpoints => self.checkpoint_tab == CheckpointTab::Configuration,
             JobSection::Vertices | JobSection::CheckpointDetail(_) | JobSection::Exceptions => {
                 false
@@ -578,6 +596,57 @@ impl App {
             View::Cluster => Focus::Cluster,
             View::JobDetail(watch) => Focus::Job(watch.clone(), self.panel_watch()),
         }
+    }
+
+    /// Opens the Graph page, or from there the Vertices section, on the vertex that was
+    /// selected in the other.
+    fn open_with_vertex(&mut self, section: JobSection) {
+        let View::JobDetail(watch) = &self.view else {
+            return;
+        };
+        let shows_vertices = matches!(watch.section, JobSection::Vertices | JobSection::Graph);
+        let selected = self.detail_table.selected().filter(|_| shows_vertices);
+        let jid = watch.jid.clone();
+        self.open(Watch { jid, section });
+        if selected.is_some() {
+            self.detail_table.select(selected);
+        }
+    }
+
+    /// Whether the key was for the Graph page: `m` for its other form, and on the cards
+    /// the keys that move between them and open one.
+    fn take_graph_key(&mut self, code: KeyCode) -> bool {
+        let Some(watched) = watched_for(&self.view, self.snapshot.as_ref()) else {
+            return false;
+        };
+        // A job that failed to load shows no graph, so its keys keep their usual meaning.
+        let (JobSection::Graph, Ok(job)) = (watched.watch.section, &watched.loaded) else {
+            return false;
+        };
+        let direction = match code {
+            KeyCode::Char('m') => {
+                self.graph.is_list = !self.graph.is_list;
+                self.panel_scroll.top = 0;
+                return true;
+            }
+            _ if !self.graph.has_cards() => return false,
+            KeyCode::Enter => {
+                self.open_with_vertex(JobSection::Vertices);
+                return true;
+            }
+            KeyCode::Up | KeyCode::Char('k') => Direction::Up,
+            KeyCode::Down | KeyCode::Char('j') => Direction::Down,
+            KeyCode::Left | KeyCode::Char('h') => Direction::Left,
+            KeyCode::Right | KeyCode::Char('l') => Direction::Right,
+            _ => return false,
+        };
+        if let Some(selected) = self.detail_table.selected()
+            && let Some(next) = ui::graph_step(&job.detail, selected, direction)
+        {
+            self.detail_table.select(Some(next));
+            self.panel_scroll.top = 0;
+        }
+        true
     }
 
     fn open_selected_checkpoint(&mut self) {
@@ -616,12 +685,23 @@ impl App {
             JobSection::CheckpointDetail(id) => PanelTab::Checkpoint(id),
             _ => return None,
         };
+        let first_row = match tab {
+            PanelTab::Metrics(_) => {
+                let top = usize::from(self.panel_scroll.top);
+                top - top % METRIC_ROWS_STEP
+            }
+            _ => 0,
+        };
         let vertex_ids = match tab {
             PanelTab::Checkpoint(_) => operator_ids(Some(watched)),
             _ => vertex_ids(Some(watched)),
         };
         let vertex_id = vertex_ids.into_iter().nth(self.detail_table.selected()?)?;
-        Some(PanelWatch { vertex_id, tab })
+        Some(PanelWatch {
+            vertex_id,
+            tab,
+            first_row,
+        })
     }
 
     fn apply(&mut self, result: PollResult) {
@@ -716,31 +796,76 @@ impl App {
         }
     }
 
+    /// Without a filter yet, `/` shows all metrics at once, so that typing narrows what is on
+    /// screen.
+    fn start_filter(&mut self) {
+        let before = self.metric_choice.clone();
+        let text = match &before {
+            MetricChoice::Named(text) => text.clone(),
+            _ => String::new(),
+        };
+        self.choose_metrics(MetricChoice::Named(text.clone()));
+        self.metric_input = Some(TypedFilter {
+            text,
+            before,
+            changed_at: None,
+        });
+    }
+
+    fn choose_metrics(&mut self, choice: MetricChoice) {
+        if self.metric_choice != choice {
+            self.metric_choice = choice;
+            self.panel_scroll.top = 0;
+        }
+    }
+
     /// While a filter is typed, every key belongs to it.
     fn type_filter(
         &mut self,
         KeyEvent {
             code, modifiers, ..
         }: KeyEvent,
+        now: Instant,
     ) {
         let Some(input) = &mut self.metric_input else {
             return;
         };
         match code {
-            KeyCode::Esc => self.metric_input = None,
-            KeyCode::Enter => {
-                self.metric_choice = match input.trim() {
-                    "" => MetricChoice::Usual,
-                    part => MetricChoice::Named(part.to_owned()),
-                };
+            KeyCode::Esc => {
+                let before = input.before.clone();
                 self.metric_input = None;
-                self.panel_scroll.top = 0;
+                self.choose_metrics(before);
+            }
+            KeyCode::Enter => {
+                let text = input.text.trim().to_owned();
+                self.metric_input = None;
+                self.choose_metrics(MetricChoice::Named(text));
             }
             KeyCode::Backspace => {
-                input.pop();
+                input.text.pop();
+                input.changed_at = Some(now);
             }
-            KeyCode::Char(ch) if !modifiers.contains(KeyModifiers::CONTROL) => input.push(ch),
+            KeyCode::Char(ch) if !modifiers.contains(KeyModifiers::CONTROL) => {
+                input.text.push(ch);
+                input.changed_at = Some(now);
+            }
             _ => {}
+        }
+    }
+
+    /// Shows what the typed filter matches once the typing pauses: every key would otherwise
+    /// ask Flink again.
+    fn apply_typed_filter(&mut self, now: Instant) {
+        let Some(input) = &mut self.metric_input else {
+            return;
+        };
+        if input
+            .changed_at
+            .is_some_and(|at| now.duration_since(at) >= TYPING_PAUSE)
+        {
+            input.changed_at = None;
+            let text = input.text.trim().to_owned();
+            self.choose_metrics(MetricChoice::Named(text));
         }
     }
 
@@ -765,14 +890,13 @@ impl App {
         }
         let old = watched_for(&self.view, self.snapshot.as_ref());
         let (old_rows, new_rows) = match new.watch.section {
-            JobSection::Vertices => (vertex_ids(old), vertex_ids(Some(new))),
+            JobSection::Vertices | JobSection::Graph => (vertex_ids(old), vertex_ids(Some(new))),
             JobSection::Checkpoints => (checkpoint_ids(old), checkpoint_ids(Some(new))),
             JobSection::CheckpointDetail(_) => (operator_ids(old), operator_ids(Some(new))),
             JobSection::Exceptions => (exception_ids(old), exception_ids(Some(new))),
             JobSection::Diagnosis
             | JobSection::Configuration
             | JobSection::Accumulators
-            | JobSection::Graph
             | JobSection::Skew => return selected,
         };
         // A failed refresh carries no rows; keep the selection for when data returns.
@@ -935,6 +1059,7 @@ fn main() -> anyhow::Result<()> {
         metric_history: MetricHistory::default(),
         flame_mode: FlameMode::Mixed,
         checkpoint_tab: CheckpointTab::History,
+        graph: GraphView::default(),
         closed_checkpoint: None,
         diagnosis: None,
         cluster_diagnosis: ClusterDiagnosis::default(),
@@ -1110,13 +1235,7 @@ fn run(
         }
         app.update_analysis(Instant::now());
         app.end_start(Instant::now());
-        // Derived here and not where views change: a refresh can move the selection to
-        // another vertex, and the first snapshot of a job is what names its vertices.
-        let wanted = app.focus();
-        if wanted != focus {
-            let _ = commands.send(PollerCommand::Focus(wanted.clone()));
-            focus = wanted;
-        }
+        app.apply_typed_filter(Instant::now());
         // Drained in every view: a result that lands after its node view closed is
         // dropped instead of waiting in the channel for the next node view.
         while let Ok(content) = fetched.try_recv() {
@@ -1128,6 +1247,14 @@ fn run(
             view.poll(interval, fetches);
         }
         terminal.draw(|frame| ui::draw(frame, app))?;
+        // Derived here and not where views change: a refresh can move the selection to
+        // another vertex, and the first snapshot of a job is what names its vertices. After the
+        // drawing, which is what keeps the scroll position of the Metrics tab within its rows.
+        let wanted = app.focus();
+        if wanted != focus {
+            let _ = commands.send(PollerCommand::Focus(wanted.clone()));
+            focus = wanted;
+        }
         if let Some(desk) = &mut app.desk {
             desk.drawn(Instant::now());
         }
@@ -1170,7 +1297,7 @@ fn run(
             continue;
         }
         if app.metric_input.is_some() {
-            app.type_filter(key);
+            app.type_filter(key, Instant::now());
             continue;
         }
         if let View::Node(view) = &mut app.view {
@@ -1183,7 +1310,11 @@ fn run(
             }
             continue;
         }
+        if app.take_graph_key(key.code) {
+            continue;
+        }
         match (&app.view, key.code) {
+            (View::JobDetail(_), KeyCode::Char('g')) => app.open_with_vertex(JobSection::Graph),
             (_, KeyCode::Char('r')) => {
                 let _ = commands.send(PollerCommand::RefreshNow);
             }
@@ -1267,6 +1398,18 @@ fn run(
                 app.close_checkpoint(jid, id);
             }
             (
+                View::JobDetail(Watch {
+                    section: JobSection::Vertices,
+                    ..
+                }),
+                KeyCode::Esc,
+            ) if app.vertex_tab == VertexTab::Metrics
+                && app.metric_choice != MetricChoice::Usual
+                && app.panel_watch().is_some() =>
+            {
+                app.choose_metrics(MetricChoice::Usual);
+            }
+            (
                 View::JobDetail(_),
                 KeyCode::Esc | KeyCode::Backspace | KeyCode::Left | KeyCode::Char('h'),
             ) => app.go_back(),
@@ -1345,12 +1488,7 @@ fn run(
                     ..
                 }),
                 KeyCode::Char('/'),
-            ) if app.vertex_tab == VertexTab::Metrics => {
-                app.metric_input = Some(match &app.metric_choice {
-                    MetricChoice::Named(part) => part.clone(),
-                    _ => String::new(),
-                });
-            }
+            ) if app.vertex_tab == VertexTab::Metrics => app.start_filter(),
             (
                 View::JobDetail(Watch {
                     section: JobSection::Vertices,
@@ -1358,11 +1496,7 @@ fn run(
                 }),
                 KeyCode::Char('m'),
             ) if app.vertex_tab == VertexTab::Metrics => {
-                app.metric_choice = match app.metric_choice {
-                    MetricChoice::Custom => MetricChoice::Usual,
-                    _ => MetricChoice::Custom,
-                };
-                app.panel_scroll.top = 0;
+                app.choose_metrics(app.metric_choice.next());
             }
             (
                 View::JobDetail(Watch {
@@ -1423,6 +1557,7 @@ mod tests {
             metric_history: MetricHistory::default(),
             flame_mode: FlameMode::Mixed,
             checkpoint_tab: CheckpointTab::History,
+            graph: GraphView::default(),
             closed_checkpoint: None,
             diagnosis: None,
             cluster_diagnosis: ClusterDiagnosis::default(),
@@ -1985,8 +2120,119 @@ mod tests {
             Some(PanelWatch {
                 vertex_id: "sink".into(),
                 tab: PanelTab::Checkpoint(8),
+                first_row: 0,
             })
         );
+    }
+
+    /// A job open on its Graph page and drawn once: v1 feeds v2 and v3, which feed v4.
+    fn app_on_graph(size: (u16, u16)) -> App {
+        let section = JobSection::Graph;
+        let mut loaded = snapshot(
+            None,
+            Some((
+                Watch {
+                    section,
+                    ..watch("a")
+                },
+                "RUNNING",
+            )),
+        );
+        if let Some(Ok(job)) = loaded.watched.as_mut().map(|w| w.loaded.as_mut()) {
+            let inputs: [&[&str]; 4] = [&[], &["v1"], &["v1"], &["v2", "v3"]];
+            for (id, inputs) in ["v1", "v2", "v3", "v4"].into_iter().zip(inputs) {
+                job.detail.vertices.push(Vertex {
+                    id: id.into(),
+                    ..Default::default()
+                });
+                job.detail.plan.nodes.push(api::PlanNode {
+                    id: id.into(),
+                    inputs: inputs
+                        .iter()
+                        .map(|input| api::PlanInput {
+                            id: (*input).into(),
+                            ..Default::default()
+                        })
+                        .collect(),
+                    ..Default::default()
+                });
+            }
+        }
+        let mut app = app();
+        app.started = None;
+        app.open(Watch {
+            section,
+            ..watch("a")
+        });
+        app.apply(Ok(loaded));
+        draw(&mut app, size);
+        app
+    }
+
+    fn draw(app: &mut App, size: (u16, u16)) {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(size.0, size.1)).unwrap();
+        terminal.draw(|frame| ui::draw(frame, app)).unwrap();
+    }
+
+    #[test]
+    fn keys_move_between_the_cards_of_the_graph_and_open_one() {
+        let mut app = app_on_graph((120, 40));
+        let selected = |app: &App| app.detail_table.selected();
+        assert_eq!(selected(&app), Some(0));
+
+        assert!(app.take_graph_key(KeyCode::Right));
+        assert_eq!(selected(&app), Some(1));
+        assert!(app.take_graph_key(KeyCode::Char('j')));
+        assert_eq!(selected(&app), Some(2));
+        assert!(app.take_graph_key(KeyCode::Char('l')));
+        assert_eq!(selected(&app), Some(3));
+        assert!(
+            app.take_graph_key(KeyCode::Right),
+            "nothing reads from the last one"
+        );
+        assert_eq!(selected(&app), Some(3));
+        assert!(
+            app.take_graph_key(KeyCode::Char('h')),
+            "left is not back here"
+        );
+        assert_eq!(selected(&app), Some(1));
+        assert!(!app.take_graph_key(KeyCode::Esc));
+
+        assert!(app.take_graph_key(KeyCode::Enter));
+        assert!(matches!(&app.view, View::JobDetail(w) if w.section == JobSection::Vertices));
+        assert_eq!(selected(&app), Some(1), "the vertex that was selected");
+        assert!(
+            !app.take_graph_key(KeyCode::Right),
+            "only on the Graph page"
+        );
+
+        app.detail_table.select(Some(2));
+        app.open_with_vertex(JobSection::Graph);
+        assert!(matches!(&app.view, View::JobDetail(w) if w.section == JobSection::Graph));
+        assert_eq!(selected(&app), Some(2));
+    }
+
+    #[test]
+    fn the_list_of_the_graph_scrolls_and_takes_the_place_of_cards_that_do_not_fit() {
+        let mut app = app_on_graph((120, 40));
+        assert!(app.graph.has_cards());
+        assert!(!app.is_text(JobSection::Graph));
+
+        assert!(app.take_graph_key(KeyCode::Char('m')));
+        draw(&mut app, (120, 40));
+        assert!(!app.graph.has_cards());
+        assert!(app.is_text(JobSection::Graph));
+        assert!(
+            !app.take_graph_key(KeyCode::Down),
+            "scrolls as any other text"
+        );
+        assert!(app.take_graph_key(KeyCode::Char('m')));
+        draw(&mut app, (120, 40));
+        assert!(app.graph.has_cards());
+
+        draw(&mut app, (120, 16));
+        assert!(!app.graph.has_cards(), "too low for a card and the detail");
     }
 
     #[test]
@@ -2025,6 +2271,29 @@ mod tests {
     }
 
     #[test]
+    fn the_values_of_metrics_are_loaded_from_a_row_that_moves_in_steps() {
+        let mut app = app();
+        app.open(watch("a"));
+        app.vertex_tab = VertexTab::Metrics;
+        let mut opened = snapshot(None, Some((watch("a"), "RUNNING")));
+        let job = opened.watched.as_mut().unwrap().loaded.as_mut().unwrap();
+        job.detail.vertices = vec![Vertex {
+            id: "v".into(),
+            ..Default::default()
+        }];
+        app.apply(Ok(opened));
+        app.detail_table.select(Some(0));
+        let mut first_row = |top| {
+            app.panel_scroll.top = top;
+            app.panel_watch().unwrap().first_row
+        };
+
+        assert_eq!([0, 9, 10, 37].map(&mut first_row), [0, 0, 10, 30]);
+        app.vertex_tab = VertexTab::SubTasks;
+        assert_eq!(app.panel_watch().unwrap().first_row, 0);
+    }
+
+    #[test]
     fn metric_history_starts_over_after_another_tab_was_open() {
         let mut app = app();
         app.open(watch("a"));
@@ -2041,6 +2310,7 @@ mod tests {
                 watch: PanelWatch {
                     vertex_id: "v".into(),
                     tab: PanelTab::Metrics(MetricChoice::Usual),
+                    first_row: 0,
                 },
                 data: Ok(PanelData::Metrics(api::VertexMetrics {
                     metrics: vec![metric],
@@ -2061,26 +2331,68 @@ mod tests {
     }
 
     #[test]
-    fn a_metric_filter_applies_on_enter_only() {
+    fn a_typed_metric_filter_applies_once_the_typing_pauses() {
         let mut app = app();
-        let mut press = |code: KeyCode| {
-            app.type_filter(code.into());
-            (app.metric_choice.clone(), app.metric_input.clone())
-        };
-        assert_eq!(press(KeyCode::Char('x')), (MetricChoice::Usual, None));
-
-        app.metric_input = Some("in".into());
-        app.type_filter(KeyCode::Char('q').into());
-        app.type_filter(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
-        app.type_filter(KeyCode::Backspace.into());
-        assert_eq!(app.metric_input.as_deref(), Some("in"));
-        app.type_filter(KeyCode::Enter.into());
-        assert_eq!(app.metric_choice, MetricChoice::Named("in".into()));
-        assert_eq!(app.metric_input, None);
-
-        app.metric_input = Some(" ".into());
-        app.type_filter(KeyCode::Enter.into());
+        let start = Instant::now();
+        let at = |millis| start + Duration::from_millis(millis);
+        app.type_filter(KeyCode::Char('x').into(), start);
         assert_eq!(app.metric_choice, MetricChoice::Usual);
+
+        app.metric_choice = MetricChoice::Custom;
+        app.start_filter();
+        assert_eq!(app.metric_choice, MetricChoice::Named(String::new()));
+
+        app.type_filter(KeyCode::Char('i').into(), at(0));
+        app.type_filter(KeyCode::Char('q').into(), at(100));
+        app.type_filter(
+            KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
+            at(150),
+        );
+        app.type_filter(KeyCode::Backspace.into(), at(200));
+        app.type_filter(KeyCode::Char('n').into(), at(300));
+        app.apply_typed_filter(at(500));
+        assert_eq!(app.metric_choice, MetricChoice::Named(String::new()));
+        app.apply_typed_filter(at(550));
+        assert_eq!(app.metric_choice, MetricChoice::Named("in".into()));
+
+        app.panel_scroll.top = 7;
+        app.type_filter(KeyCode::Char(' ').into(), at(600));
+        app.type_filter(KeyCode::Enter.into(), at(610));
+        assert_eq!(app.metric_choice, MetricChoice::Named("in".into()));
+        assert!(app.metric_input.is_none());
+        assert_eq!(app.panel_scroll.top, 7);
+
+        app.start_filter();
+        assert_eq!(app.metric_input.as_ref().unwrap().text, "in");
+        app.type_filter(KeyCode::Char('x').into(), at(700));
+        app.apply_typed_filter(at(1000));
+        assert_eq!(app.metric_choice, MetricChoice::Named("inx".into()));
+        assert_eq!(app.panel_scroll.top, 0);
+        app.type_filter(KeyCode::Esc.into(), at(1100));
+        assert_eq!(app.metric_choice, MetricChoice::Named("in".into()));
+        assert!(app.metric_input.is_none());
+    }
+
+    #[test]
+    fn m_goes_through_the_usual_the_custom_and_all_metrics() {
+        let seen: Vec<MetricChoice> =
+            std::iter::successors(Some(MetricChoice::Usual), |choice| Some(choice.next()))
+                .take(4)
+                .collect();
+
+        assert_eq!(
+            seen,
+            [
+                MetricChoice::Usual,
+                MetricChoice::Custom,
+                MetricChoice::Named(String::new()),
+                MetricChoice::Usual
+            ]
+        );
+        assert_eq!(
+            MetricChoice::Named("lag".into()).next(),
+            MetricChoice::Usual
+        );
     }
 
     #[test]

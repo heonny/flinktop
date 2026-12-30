@@ -76,6 +76,8 @@ pub enum PanelTab {
 pub struct PanelWatch {
     pub vertex_id: String,
     pub tab: PanelTab,
+    /// Where the values start in a tab that loads them for the rows in sight only.
+    pub first_row: usize,
 }
 
 pub struct LoadedPanel {
@@ -278,7 +280,7 @@ impl Client {
         let tab = match &watch.tab {
             PanelTab::Vertex(tab) => tab,
             PanelTab::Metrics(choice) => {
-                let metrics = self.vertex_metrics(&vertex, choice);
+                let metrics = self.vertex_metrics(&vertex, choice, watch.first_row);
                 return Some(metrics.map(PanelData::Metrics));
             }
             PanelTab::FlameGraph(mode) => {

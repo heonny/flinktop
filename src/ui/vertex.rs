@@ -73,7 +73,7 @@ pub fn render_panel(
     let waiting = match view.tab {
         VertexTab::Metrics => block
             .clone()
-            .title_bottom(metrics::filter_note(view.filter, None)),
+            .title_bottom(metrics::filter_note(view.filter)),
         _ => block.clone(),
     };
     let wanted = (vertex.id.as_str(), &wanted);
@@ -149,6 +149,17 @@ fn render_detail(
         left,
     );
     frame.render_widget(Paragraph::new(traffic_fields(vertex)).scroll(offset), right);
+}
+
+/// The Detail tab alone, for a page with no room or keys for the other tabs.
+pub fn render_summary(
+    frame: &mut Frame,
+    area: Rect,
+    title: Line,
+    vertex: (&JobDetail, &Vertex, Clock),
+    scroll: &mut Scroll,
+) {
+    render_detail(frame, area, Block::bordered().title(title), vertex, scroll);
 }
 
 fn inputs_text(detail: &JobDetail, vertex: &Vertex) -> String {

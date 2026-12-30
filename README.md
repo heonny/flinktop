@@ -170,11 +170,13 @@ it stays `unknown`.
 | `[` / `]` | Switch the tab of the panel under the vertex table, or the page of the Checkpoints and Job sections |
 | `PageUp` / `PageDown` | Scroll the panel under a table, the Diagnosis section, or a page of text; in a node's text, `Space` goes down a page too |
 | `g` / `Home`, `G` / `End` | Jump to the top or the end of a node's text |
+| `g` | In a job: open its graph, on the vertex that is selected |
+| `h` `j` `k` `l` / arrows | On the cards of a job's graph: move to the card above or below, or along the lines to the vertex before or after |
 | `/`, `n` / `N` | Search a node's text, ignoring the case of ASCII letters, then go to the next or previous match |
-| `/`, `m` | In the vertex panel: filter the Metrics tab by name; show only custom metrics there, or change the mode of the FlameGraph tab |
+| `/`, `m` | In the vertex panel: filter the Metrics tab by words of a name; `m` goes through the usual, the custom and all metrics there, or changes the mode of the FlameGraph tab. On a job's graph, `m` switches between the cards and a list |
 | `x` | In a job, with `--allow-actions`: open the actions |
 | `f` | Follow a log: reload it every refresh interval and stay at its end |
-| `Esc` / `h` / `←` / `Backspace` | Back one level. `Esc` first ends a search or an investigation, and quits from the job list |
+| `Esc` / `h` / `←` / `Backspace` | Back one level. `Esc` first ends a search or an investigation, goes back to the usual metrics in the Metrics tab, and quits from the job list. On the cards of a job's graph, `h` and `←` move instead |
 | `r` | Refresh now, including data that is otherwise reused for some seconds; in a node view, reload the open tab |
 | `q` | Quit; asks for a second press while an action is not over |
 | `Ctrl-C` | Quit at once, from anywhere |
@@ -194,8 +196,10 @@ earlier attempts, the subtasks grouped by TaskManager, back pressure and waterma
 accumulators, and a timeline of the states each subtask went through. The last two are:
 
 - **Metrics:** the usual metrics with a chart of how they moved since the tab was opened, and the
-  range it covers. `m` shows only the custom ones, which your job registers itself, and `/` chooses
-  by a part of their name.
+  range it covers. `m` goes on to the custom ones, which your job registers itself, and then to
+  all that the vertex has. `/` narrows them, or what an earlier filter left, down while you
+  type: `kafka lag` keeps the names that have both words. Enter keeps the filter, and Esc goes
+  back to the usual metrics. The charts start over when the choice of metrics changes.
 - **FlameGraph:** where the task threads spend their time, as text, with your own code in
   bold. `m` switches between all, on-CPU and off-CPU samples. The cluster needs
   `rest.flamegraph.enabled: true`, and it samples the threads only while someone looks.
@@ -215,6 +219,18 @@ The Job section, on `5`, shows the job's execution configuration and user parame
 with `[` and `]` its user accumulators, the job graph,
 and Data Skew: how unevenly each vertex's subtasks receive records. Flink itself hides the values of parameters whose
 names look like secrets, such as `db.password`.
+
+`g` opens the graph from anywhere in a job. It draws a card for each vertex, with its state,
+parallelism, BUSY and BP, in one column for each stage of the flow. The lines between the cards
+name how the records are distributed, such as `HASH`, `FWD` or `REBAL`. The frame of a card is red
+or yellow for the cause of a bottleneck, yellow for a vertex that waits for it, and in the color of
+its state when the vertex is not running. Move between the cards with the arrows or `h` `j` `k`
+`l`; the panel under them shows the selected vertex in detail, and `Enter` opens it in the Vertices
+section with all its tabs. A graph larger than the screen follows the selected card. On a terminal
+of 100 columns or more, a map next to the panel shows the whole graph as dots, green where a card
+has a plain frame and else in the color of the frame, with bars that mark the stages and rows on
+screen. `m` switches to a list of the vertices with the lines to their left, which also takes the
+place of the cards where they do not fit.
 
 The Cluster view lists the JobManager, then each TaskManager with its slots, CPU load,
 heap and managed memory use, and last heartbeat; for a TaskManager, the panel shows its
