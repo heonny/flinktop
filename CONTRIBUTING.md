@@ -32,7 +32,8 @@ cargo test --locked
 ```
 
 CI runs the same commands on every pull request, with the tests on Linux, macOS and Windows,
-and a build with Rust 1.88. It also opens every screen against Flink 1.20 to 2.3. With Docker
+and a build with Rust 1.88. On main it measures the lines that `cargo test` runs, for the
+coverage badge in README. It also opens every screen against Flink 1.20 to 2.3. With Docker
 and tmux you can do the same:
 
 ```bash

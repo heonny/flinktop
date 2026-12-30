@@ -117,3 +117,62 @@ jobs:
         with:
           toolchain: ${{ steps.rust.outputs.version }}
       - run: cargo build --locked
+
+  coverage:
+    name: Measure test coverage
+    # The badge in README describes main.
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          components: llvm-tools-preview
+      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
+        with:
+          tool: cargo-llvm-cov
+      - run: cargo llvm-cov --locked --json --summary-only --output-path coverage-summary.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-summary
+          path: coverage-summary.json
+          if-no-files-found: error
+
+  coverage-badge:
+    name: Publish the coverage badge
+    needs: coverage
+    runs-on: ubuntu-24.04
+    # Apart from the measuring job, so that no build script or test runs with the write token.
+    permissions:
+      contents: write
+    # Two pushes to main in a row must not write the branch at the same time.
+    concurrency:
+      group: coverage-badge
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage-summary
+
+      # The badges branch holds this one file in one commit, so main's history stays free of it.
+      - name: Push the badge to the badges branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir badge
+          jq '.data[0].totals.lines.percent * 10 | round / 10 | {
+            schemaVersion: 1,
+            label: "coverage",
+            message: "\(.)%",
+            color: (if . >= 80 then "brightgreen" elif . >= 60 then "yellow" else "red" end)
+          }' coverage-summary.json > badge/coverage.json
+          cd badge
+          git init -q -b badges
+          git add coverage.json
+          git -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -q -m "Coverage badge for $GITHUB_SHA"
+          git push -q --force "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" badges
