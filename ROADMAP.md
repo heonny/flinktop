@@ -219,4 +219,4 @@ In that order: the first three may change how flinktop behaves, which the use on
 should then cover.
 
 After 1.0.0, if someone needs it: user names and passwords for a proxy in front of Flink,
-binaries for macOS on Intel, and packages for Homebrew or crates.io.
+binaries for macOS on Intel, and a package on crates.io.

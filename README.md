@@ -3,6 +3,8 @@
 [한국어](README.ko.md)
 
 [![Release](https://img.shields.io/github/v/release/heonny/flinktop)](https://github.com/heonny/flinktop/releases/latest)
+[![CI](https://github.com/heonny/flinktop/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/heonny/flinktop/actions/workflows/ci.yml)
+[![Coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/heonny/flinktop/badges/coverage.json)](https://github.com/heonny/flinktop/actions/workflows/ci.yml)
 [![License](https://img.shields.io/github/license/heonny/flinktop)](LICENSE)
 
 A terminal UI for Apache Flink clusters that shows what the Web Dashboard shows, and says
@@ -40,7 +42,13 @@ goes from the symptom to the cause.
 
 ## Install
 
-Download the archive for your platform from the
+With Homebrew on Linux or on a Mac with Apple silicon:
+
+```bash
+brew install heonny/tap/flinktop
+```
+
+Or download the archive for your platform from the
 [latest release](https://github.com/heonny/flinktop/releases/latest):
 
 | Platform | Archive ends in |

@@ -3,6 +3,8 @@
 [English](README.md)
 
 [![Release](https://img.shields.io/github/v/release/heonny/flinktop)](https://github.com/heonny/flinktop/releases/latest)
+[![CI](https://github.com/heonny/flinktop/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/heonny/flinktop/actions/workflows/ci.yml)
+[![Coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/heonny/flinktop/badges/coverage.json)](https://github.com/heonny/flinktop/actions/workflows/ci.yml)
 [![License](https://img.shields.io/github/license/heonny/flinktop)](LICENSE)
 
 Apache Flink 클러스터를 위한 터미널 UI입니다. Web Dashboard가 보여 주는 정보에 더해, 어디를 먼저
@@ -37,7 +39,13 @@ job이 느리거나 실패하거나 메모리가 부족할 때는 [문제 진단
 
 ## 설치
 
-[최신 릴리즈](https://github.com/heonny/flinktop/releases/latest)에서 플랫폼에 맞는 파일을 받으세요.
+Linux나 Apple silicon Mac에서는 Homebrew로 설치할 수 있습니다.
+
+```bash
+brew install heonny/tap/flinktop
+```
+
+직접 받으려면 [최신 릴리즈](https://github.com/heonny/flinktop/releases/latest)에서 플랫폼에 맞는 파일을 받으세요.
 
 | 플랫폼 | 파일 이름의 끝부분 |
 |---|---|
