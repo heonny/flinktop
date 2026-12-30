@@ -2,6 +2,7 @@
 //! flows, with lanes for the edges to its left, as `git log --graph` draws commits.
 
 use std::collections::BTreeSet;
+use std::time::Instant;
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
@@ -27,10 +28,14 @@ pub use layout::Direction;
 pub struct GraphView {
     /// Chosen with `m` in place of the cards.
     pub is_list: bool,
-    /// The top left cell of the cards on screen.
+    /// The first stage of the cards on screen, and their first line.
     origin: (usize, usize),
     /// Whether the cards were drawn last; on a small screen the list takes their place.
     has_cards: bool,
+    /// Switched off with `f`: the lines do not show the flow.
+    pub is_still: bool,
+    /// Since when the flow runs; set when the cards are first drawn.
+    flows_since: Option<Instant>,
 }
 
 impl GraphView {
@@ -73,7 +78,9 @@ pub fn render(
     if view.has_cards {
         let job = (detail, diagnosis);
         let state = (&mut view.origin, scroll);
-        cards::render(frame, area, title, job, (clock, selected), state);
+        let since = *view.flows_since.get_or_insert_with(Instant::now);
+        let elapsed = (!view.is_still).then(|| since.elapsed());
+        cards::render(frame, area, title, job, (clock, selected, elapsed), state);
     } else {
         render_list(frame, area, title, detail, diagnosis, scroll);
     }

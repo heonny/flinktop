@@ -598,6 +598,15 @@ impl App {
         }
     }
 
+    /// A job opens on its graph: the whole of it first, then its parts.
+    fn open_selected_job(&mut self) {
+        if let Some(jid) = self.selected_job().map(|job| job.jid.clone()) {
+            let section = JobSection::Graph;
+            self.open(Watch { jid, section });
+            self.is_from_analysis = false;
+        }
+    }
+
     /// Opens the Graph page, or from there the Vertices section, on the vertex that was
     /// selected in the other.
     fn open_with_vertex(&mut self, section: JobSection) {
@@ -630,6 +639,10 @@ impl App {
                 return true;
             }
             _ if !self.graph.has_cards() => return false,
+            KeyCode::Char('f') => {
+                self.graph.is_still = !self.graph.is_still;
+                return true;
+            }
             KeyCode::Enter => {
                 self.open_with_vertex(JobSection::Vertices);
                 return true;
@@ -1379,13 +1392,7 @@ fn run(
             (View::Jobs, KeyCode::Down | KeyCode::Char('j')) => app.table.select_next(),
             (View::Jobs, KeyCode::Up | KeyCode::Char('k')) => app.table.select_previous(),
             (View::Jobs, KeyCode::Enter | KeyCode::Right | KeyCode::Char('l')) => {
-                if let Some(jid) = app.selected_job().map(|job| job.jid.clone()) {
-                    app.open(Watch {
-                        jid,
-                        section: JobSection::Vertices,
-                    });
-                    app.is_from_analysis = false;
-                }
+                app.open_selected_job();
             }
             (
                 View::JobDetail(Watch {
@@ -2176,6 +2183,16 @@ mod tests {
     }
 
     #[test]
+    fn a_job_opens_on_its_graph() {
+        let mut app = app_with_jobs(&[("a", "RUNNING")]);
+        app.table.select(Some(0));
+        app.open_selected_job();
+        assert!(
+            matches!(&app.view, View::JobDetail(w) if w.jid == "a" && w.section == JobSection::Graph)
+        );
+    }
+
+    #[test]
     fn keys_move_between_the_cards_of_the_graph_and_open_one() {
         let mut app = app_on_graph((120, 40));
         let selected = |app: &App| app.detail_table.selected();
@@ -2198,6 +2215,13 @@ mod tests {
         );
         assert_eq!(selected(&app), Some(1));
         assert!(!app.take_graph_key(KeyCode::Esc));
+        assert!(
+            app.take_graph_key(KeyCode::Char('f')),
+            "stops the flow on the lines"
+        );
+        assert!(app.graph.is_still);
+        assert!(app.take_graph_key(KeyCode::Char('f')));
+        assert!(!app.graph.is_still);
 
         assert!(app.take_graph_key(KeyCode::Enter));
         assert!(matches!(&app.view, View::JobDetail(w) if w.section == JobSection::Vertices));

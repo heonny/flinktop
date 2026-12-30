@@ -1,7 +1,16 @@
-//! Where the vertices of a job graph go on a grid: a stage for each step of the flow, from
-//! left to right, and a row in it.
+//! Where the vertices of a job graph go: a stage for each step of the flow, from left to
+//! right, and a place in it from the top.
 
 use std::collections::BTreeSet;
+
+/// The lines a card takes with the empty one under it. Cards start at a multiple of it.
+pub const CARD_PITCH: usize = 5;
+/// The line of a card that its output leaves on.
+pub const OUT_LINE: usize = 1;
+/// Where a passing line runs that cannot go straight on: on the first line of an empty
+/// card's place, or in the middle of it. Never on the lines where a card has lines of its
+/// own.
+const PASS_LINES: [usize; 2] = [0, 3];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Slot {
@@ -34,6 +43,8 @@ pub struct Dag {
     /// The slots of each stage from the top.
     pub stages: Vec<Vec<Slot>>,
     pub links: BTreeSet<Link>,
+    /// For each slot the line it is on: the top of a card, or the passing line.
+    tops: Vec<Vec<usize>>,
     /// Stage and row by vertex.
     places: Vec<(usize, usize)>,
     inputs: Vec<Vec<usize>>,
@@ -83,18 +94,26 @@ impl Dag {
             }
         };
         let mut links = BTreeSet::new();
+        let first = stages.first().map_or(0, Vec::len);
+        let mut tops: Vec<Vec<usize>> = vec![(0..first).map(|row| row * CARD_PITCH).collect()];
         for stage in 1..depth {
             let (before, rest) = stages.split_at_mut(stage);
             let before = &before[stage - 1];
+            let before_tops = &tops[stage - 1];
             let rows = |slot: Slot| -> Vec<usize> {
                 let row = |feeder| before.iter().position(|slot| *slot == feeder);
                 feeders(slot, stage).into_iter().filter_map(row).collect()
             };
-            // ponytail: one pass that puts a slot near what feeds it and packs each stage
-            // from the top. Sweeping back and forth would cross fewer lines in a wide graph.
+            let out_line = |row: usize| match before[row] {
+                Slot::Vertex(_) => before_tops[row] + OUT_LINE,
+                Slot::Pass(_) => before_tops[row],
+            };
+            // ponytail: one pass that puts a slot near what feeds it. Sweeping back and
+            // forth would cross fewer lines in a wide graph.
             let average = |slot: &Slot| {
                 let rows = rows(*slot);
-                rows.iter().sum::<usize>() as f64 / rows.len().max(1) as f64
+                rows.iter().map(|row| out_line(*row)).sum::<usize>() as f64
+                    / rows.len().max(1) as f64
             };
             // On a tie the vertices come first, so that a passing line runs under them.
             let is_pass = |slot: &Slot| matches!(slot, Slot::Pass(_));
@@ -102,13 +121,52 @@ impl Dag {
                 let by_feeders = average(a).total_cmp(&average(b));
                 by_feeders.then(is_pass(a).cmp(&is_pass(b)))
             });
+            let mut next_free = 0;
+            let mut placed = Vec::new();
             for (to_row, slot) in rest[0].iter().enumerate() {
-                links.extend(rows(*slot).into_iter().map(|from_row| Link {
+                let rows = rows(*slot);
+                let top = match slot {
+                    Slot::Vertex(_) => {
+                        // Level with a card that feeds it, so that this line is straight;
+                        // else with a passing line that does.
+                        let level = |wants_card: bool| {
+                            let is_wanted = |row: &&usize| {
+                                matches!(before[**row], Slot::Vertex(_)) == wants_card
+                            };
+                            let tops = rows.iter().filter(is_wanted).map(|row| out_line(*row));
+                            tops.filter(|line| line % CARD_PITCH == OUT_LINE)
+                                .map(|line| line - OUT_LINE)
+                                .filter(|top| *top >= next_free)
+                                .min()
+                        };
+                        let top = level(true).or_else(|| level(false));
+                        let top = top.unwrap_or(next_free.next_multiple_of(CARD_PITCH));
+                        next_free = top + CARD_PITCH;
+                        top
+                    }
+                    Slot::Pass(_) => {
+                        let straight = rows.first().map(|row| out_line(*row));
+                        let line =
+                            straight
+                                .filter(|line| *line >= next_free)
+                                .unwrap_or_else(|| {
+                                    let is_free =
+                                        |line: &usize| PASS_LINES.contains(&(line % CARD_PITCH));
+                                    (next_free..).find(is_free).unwrap_or(next_free)
+                                });
+                        // An empty line under it.
+                        next_free = line + 2;
+                        line
+                    }
+                };
+                placed.push(top);
+                links.extend(rows.into_iter().map(|from_row| Link {
                     stage: stage - 1,
                     from_row,
                     to_row,
                 }));
             }
+            tops.push(placed);
         }
 
         let mut places = vec![(0, 0); inputs.len()];
@@ -122,6 +180,7 @@ impl Dag {
         Self {
             stages,
             links,
+            tops,
             places,
             inputs,
         }
@@ -132,8 +191,23 @@ impl Dag {
         self.places.get(vertex).copied()
     }
 
+    /// The line a slot is on: the top of a card, or the passing line.
+    pub fn top(&self, stage: usize, row: usize) -> usize {
+        self.tops[stage][row]
+    }
+
+    /// The line a slot's output leaves on.
+    pub fn out_line(&self, stage: usize, row: usize) -> usize {
+        match self.stages[stage][row] {
+            Slot::Vertex(_) => self.top(stage, row) + OUT_LINE,
+            Slot::Pass(_) => self.top(stage, row),
+        }
+    }
+
+    /// How many cards high the graph is.
     pub fn rows(&self) -> usize {
-        self.stages.iter().map(Vec::len).max().unwrap_or(0)
+        let last = self.tops.iter().filter_map(|tops| tops.last()).max();
+        last.map_or(0, |last| last / CARD_PITCH + 1)
     }
 
     /// The vertex a key leads to from `from`, if there is one that way. Left and right
@@ -160,7 +234,10 @@ impl Dag {
         let nearest = |vertices: Vec<usize>| {
             let distance = |vertex: &usize| {
                 let (other_stage, other_row) = self.places[*vertex];
-                (other_stage.abs_diff(stage), other_row.abs_diff(row))
+                let apart = self
+                    .top(other_stage, other_row)
+                    .abs_diff(self.top(stage, row));
+                (other_stage.abs_diff(stage), apart)
             };
             vertices.into_iter().min_by_key(distance)
         };
@@ -219,6 +296,41 @@ mod tests {
         assert_eq!(links(&dag), [(0, 0, 0), (0, 0, 1), (1, 0, 0), (1, 1, 0)]);
         assert_eq!(dag.place(2), Some((1, 1)));
         assert_eq!(dag.rows(), 2);
+    }
+
+    fn tops(dag: &Dag) -> Vec<Vec<usize>> {
+        let stage = |(stage, slots): (usize, &Vec<Slot>)| {
+            (0..slots.len()).map(|row| dag.top(stage, row)).collect()
+        };
+        dag.stages.iter().enumerate().map(stage).collect()
+    }
+
+    #[test]
+    fn keeps_a_flow_level_and_leads_what_passes_it_straight_on() {
+        // 1 feeds 2, which feeds 3; 0 feeds them both, and 3 past the stage of 2.
+        let dag = dag(&[&[], &[], &[0, 1], &[0, 2]]);
+        assert_eq!(
+            dag.stages,
+            [
+                vec![Vertex(0), Vertex(1)],
+                vec![Pass(0), Vertex(2)],
+                vec![Vertex(3)]
+            ]
+        );
+        // The passing line leaves the first card on its output line; the cards stay level
+        // with the second.
+        assert_eq!(tops(&dag), [vec![0, 5], vec![1, 5], vec![5]]);
+        assert_eq!(dag.rows(), 2);
+    }
+
+    #[test]
+    fn leads_a_line_under_the_card_that_is_in_its_way() {
+        let dag = dag(&[&[], &[0], &[0, 1]]);
+        assert_eq!(tops(&dag), [vec![0], vec![0, 5], vec![0]]);
+        // Two lines share the place of one card.
+        let dag = self::dag(&[&[], &[], &[0], &[0, 1, 2]]);
+        assert_eq!(dag.stages[1], [Vertex(2), Pass(0), Pass(1)]);
+        assert_eq!(tops(&dag)[1], [0, 5, 8]);
     }
 
     #[test]

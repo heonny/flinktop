@@ -23,7 +23,8 @@ Flink 1.20은 `conf/flink-conf.yaml`이 있으면 그 파일만 읽으므로, �
 2. Jobs 화면에서 DIAG부터 봅니다. `●`가 붙은 job에 문제가 있습니다. 그다음 STATE를 봅니다.
    RESTARTING이나 FAILING이면 job이 지금 실패에서 회복하는 중이고, 얼마나 자주 그랬는지는
    Exceptions 절에 나옵니다. DURATION은 job을 제출한 시점부터 세며 재시작해도 초기화되지 않습니다.
-3. job에서 `Enter`를 누릅니다. Vertices 절은 "느린가?", Checkpoints 절은 "상태가 안전하게
+3. job에서 `Enter`를 누릅니다. 먼저 graph가 열려 전체 흐름을 보여 주고 병목을 색으로 표시합니다.
+   `1`로 여는 Vertices 절은 "느린가?", Checkpoints 절은 "상태가 안전하게
    저장되는가?", Exceptions 절은 "왜 실패하거나 재시작했는가?"에 답합니다.
    job이 실행 중이면 job 이름 아래 줄에 flinktop이 찾은 가장 심각한 문제가 나오고, `4`로 여는
    Diagnosis 절이 이를 설명합니다. 실패한 job이라면 실패 원인을 설명합니다. 규칙은 아래 각 절을

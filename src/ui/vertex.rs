@@ -162,23 +162,21 @@ pub fn render_summary(
     render_detail(frame, area, Block::bordered().title(title), vertex, scroll);
 }
 
-fn inputs_text(detail: &JobDetail, vertex: &Vertex) -> String {
-    let inputs: Vec<String> = detail
-        .inputs_of(&vertex.id)
-        .iter()
-        .map(|input| {
-            format!(
-                "#{} {}",
-                vertex_label(detail, &input.id),
-                input.ship_strategy
-            )
-        })
-        .collect();
+/// One line for each input: a list in one line is cut off after the first or second.
+fn input_fields<'a>(detail: &JobDetail, vertex: &Vertex) -> Vec<Line<'a>> {
+    let inputs = detail.inputs_of(&vertex.id);
     if inputs.is_empty() {
-        "none (source)".to_owned()
-    } else {
-        inputs.join(", ")
+        return vec![field("Inputs", "none (source)")];
     }
+    let text = |input: &crate::api::PlanInput| {
+        let number = vertex_label(detail, &input.id);
+        format!("#{number} {}", input.ship_strategy)
+    };
+    let labels = std::iter::once("Inputs").chain(std::iter::repeat(""));
+    let fields = labels
+        .zip(inputs)
+        .map(|(label, input)| field(label, text(input)));
+    fields.collect()
 }
 
 pub fn tasks_text(counts: &BTreeMap<String, u32>) -> String {
@@ -216,7 +214,7 @@ fn lifecycle_fields<'a>(
     } else {
         "-".to_owned()
     };
-    vec![
+    let mut fields = vec![
         field(
             "State",
             Span::styled(vertex.status.as_str(), state_style(&vertex.status)),
@@ -226,8 +224,9 @@ fn lifecycle_fields<'a>(
         field("Start Time", time(vertex.start_time)),
         field("End Time", end),
         field("Duration", format_duration(vertex.duration)),
-        field("Inputs", inputs_text(detail, vertex)),
-    ]
+    ];
+    fields.extend(input_fields(detail, vertex));
+    fields
 }
 
 fn traffic_fields(vertex: &Vertex) -> Vec<Line<'_>> {

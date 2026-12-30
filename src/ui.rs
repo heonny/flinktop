@@ -748,7 +748,7 @@ fn status_line(app: &App) -> Line<'_> {
             section: JobSection::Graph,
             ..
         }) if app.graph.has_cards() => {
-            " esc back  arrows/hjkl move  enter vertex  m list  [ ] page  pgup/pgdn panel  q quit  r refresh "
+            " esc back  arrows/hjkl move  enter vertex  m list  f flow  [ ] page  pgup/pgdn panel  q quit  r refresh "
         }
         View::JobDetail(Watch {
             section: JobSection::Graph,

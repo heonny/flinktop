@@ -48,6 +48,8 @@ tmux -u new-session -d -s "$session" -x 120 -y 40 "$binary --url $url --interval
 
 expect "jobs" 'ok +RUNNING +State machine job'
 press Enter
+expect "job opens on its graph" '┏ #1 Source'
+press 1
 expect "vertices" 'Source: .* +2 +|Source: .* +1 +[0-9]+%'
 for tab in SubTasks Attempts TaskManagers BackPressure Watermarks Accumulators Timeline; do
     press ']'

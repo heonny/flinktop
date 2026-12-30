@@ -13,12 +13,16 @@ options and whatever else README lists as stable from then on.
   bottleneck and the vertices that wait for it stand out by the color of their frame. The arrows or
   `h` `j` `k` `l` move between the cards, the panel under them shows the selected vertex, and
   `Enter` opens it in the Vertices section. A map shows the whole of a graph larger than the screen.
+  While records flow, a bold piece moves along each line, in green, yellow or red by the back
+  pressure and busy time at its ends; `f` stops it.
 - `g` in a job opens the graph on the vertex that is selected.
 - The Metrics tab of a vertex can show all its metrics, as the third choice of `m` after the usual
   and the custom ones. The line under the tab names the three and marks the one that is on.
 
 ### Changed
 
+- A job opens on its graph, where it opened on the Vertices section before. `1` or `Enter` on a
+  card leads to the vertices.
 - A filter in the Metrics tab narrows the metrics down while it is typed, and keeps those that
   have every word of it in their name. Enter keeps it and Esc undoes it. Before, it applied on
   Enter only and looked for the whole text.

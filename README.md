@@ -175,7 +175,7 @@ it stays `unknown`.
 | `/`, `n` / `N` | Search a node's text, ignoring the case of ASCII letters, then go to the next or previous match |
 | `/`, `m` | In the vertex panel: filter the Metrics tab by words of a name; `m` goes through the usual, the custom and all metrics there, or changes the mode of the FlameGraph tab. On a job's graph, `m` switches between the cards and a list |
 | `x` | In a job, with `--allow-actions`: open the actions |
-| `f` | Follow a log: reload it every refresh interval and stay at its end |
+| `f` | Follow a log: reload it every refresh interval and stay at its end. On the cards of a job's graph: stop or start the flow on the lines |
 | `Esc` / `h` / `←` / `Backspace` | Back one level. `Esc` first ends a search or an investigation, goes back to the usual metrics in the Metrics tab, and quits from the job list. On the cards of a job's graph, `h` and `←` move instead |
 | `r` | Refresh now, including data that is otherwise reused for some seconds; in a node view, reload the open tab |
 | `q` | Quit; asks for a second press while an action is not over |
@@ -220,15 +220,22 @@ with `[` and `]` its user accumulators, the job graph,
 and Data Skew: how unevenly each vertex's subtasks receive records. Flink itself hides the values of parameters whose
 names look like secrets, such as `db.password`.
 
-`g` opens the graph from anywhere in a job. It draws a card for each vertex, with its state,
+A job opens on its graph, and `g` goes back to it from anywhere in the job. It draws a card for each vertex, with its state,
 parallelism, BUSY and BP, in one column for each stage of the flow. The lines between the cards
-name how the records are distributed, such as `HASH`, `FWD` or `REBAL`. The frame of a card is red
+name how the records are distributed, such as `HASH`, `FWD` or `REBAL`. Where lines from several
+vertices join before a card and differ in that, each is named with its vertex, as in
+`#1 BCAST, #3 HASH`. A line that passes a stage runs between the cards of it. The frame of a card is red
 or yellow for the cause of a bottleneck, yellow for a vertex that waits for it, and in the color of
 its state when the vertex is not running. Move between the cards with the arrows or `h` `j` `k`
 `l`; the panel under them shows the selected vertex in detail, and `Enter` opens it in the Vertices
-section with all its tabs. A graph larger than the screen follows the selected card. On a terminal
+section with all its tabs. A graph larger than the screen follows the selected card and shows whole
+stages only; `┄` marks a line that goes on in a stage off screen. While records leave a vertex, a
+bold piece moves along its lines to the vertices that read it: green, or yellow and red as the
+back pressure of the vertex or the busy time of the one it leads into, as the vertex table colors
+them. `f` stops it, which saves a slow connection a few
+cells every 0.2 seconds. On a terminal
 of 100 columns or more, a map next to the panel shows the whole graph as dots, green where a card
-has a plain frame and else in the color of the frame, with bars that mark the stages and rows on
+has a plain frame and else in the color of the frame, with a frame around the stages and rows on
 screen. `m` switches to a list of the vertices with the lines to their left, which also takes the
 place of the cards where they do not fit.
 

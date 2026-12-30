@@ -69,7 +69,7 @@ start_flinktop() {
         "$binary --url http://127.0.0.1:$port --interval 1 $*; echo HAS QUIT; sleep 60"
     expect "jobs${1:+ with $1}" 'RUNNING +State machine job'
     press Enter
-    expect "job" 'Vertices \('
+    expect "job" '1 Vertices'
 }
 
 open_question() {
@@ -158,7 +158,7 @@ sleep 0.5
 if screen | grep -q 'It asks before'; then fail "the list of jobs offers actions"; fi
 expect "the header says so in the list too" "ACTIONS ON +http://127.0.0.1:$port"
 press Enter
-expect "job" 'Vertices \('
+expect "job" '1 Vertices'
 open_question
 press n o Enter
 expect "another word is refused" 'That does not match'

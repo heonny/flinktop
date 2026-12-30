@@ -27,7 +27,8 @@ Change one setting at a time, then watch the same screen again to see whether it
    STATE. RESTARTING or FAILING means the job is recovering from a failure right now; the
    Exceptions section shows how often that happened. DURATION counts from when the job
    was submitted and does not reset on a restart.
-3. Press `Enter` on the job. The Vertices section answers "is it slow?", Checkpoints
+3. Press `Enter` on the job. It opens on its graph, which shows the whole flow and marks a
+   bottleneck by color. The Vertices section, on `1`, answers "is it slow?", Checkpoints
    answers "is state safe?", and Exceptions answers "why did it fail or restart?".
    While the job runs, the line under its name shows the most severe problem flinktop
    found, and Diagnosis, on `4`, explains it. For a failed job it explains the failure.
