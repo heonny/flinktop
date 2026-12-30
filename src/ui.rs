@@ -152,7 +152,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                     vertex::PanelView {
                         tab: app.vertex_tab,
                         filter: metrics::Filter {
-                            applied: &app.metric_filter,
+                            applied: &app.metric_choice,
                             typing: app.metric_input.as_deref(),
                         },
                         history: &app.metric_history,
@@ -471,17 +471,22 @@ fn inputs_cell(detail: &JobDetail, vertex: &Vertex) -> String {
 /// The latest values that fit in `width`, one character each. Zero is the baseline, so a
 /// small wobble of a large value does not look like a swing.
 pub fn sparkline(values: &[f64], width: usize) -> String {
-    const LEVELS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
     let shown = &values[values.len().saturating_sub(width)..];
     let highest = shown.iter().copied().fold(0.0, f64::max);
+    bars(shown, 0.0, highest)
+}
+
+/// One character per value, from the lowest bar at `low` to the full one at `high`.
+pub fn bars(values: &[f64], low: f64, high: f64) -> String {
+    const LEVELS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
     let level = |value: &f64| {
-        if highest <= 0.0 {
+        if high <= low {
             return LEVELS[0];
         }
-        let step = (value.max(0.0) / highest * (LEVELS.len() - 1) as f64).round();
+        let step = ((value - low).max(0.0) / (high - low) * (LEVELS.len() - 1) as f64).round();
         LEVELS[(step as usize).min(LEVELS.len() - 1)]
     };
-    shown.iter().map(level).collect()
+    values.iter().map(level).collect()
 }
 
 /// The first row a panel shows, and how many fitted when it was last drawn.
@@ -719,7 +724,7 @@ fn status_line(app: &App) -> Line<'_> {
                 " type part of a name  enter apply, empty for the usual ones  esc cancel "
             }
             (VertexTab::Metrics, None) => {
-                " esc back  j/k move  [ ] panel tab  / filter  pgup/pgdn panel  q quit  r refresh "
+                " esc back  j/k move  [ ] panel tab  / filter  m custom  pgup/pgdn panel  q quit  r refresh "
             }
             (VertexTab::FlameGraph, _) => {
                 " esc back  j/k move  [ ] panel tab  m mode  pgup/pgdn panel  q quit  r refresh "

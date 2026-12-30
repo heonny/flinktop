@@ -4,6 +4,20 @@ What changed for users in each release. Versions follow
 [Semantic Versioning](https://semver.org/); before 1.0, a minor release may change keys,
 options and whatever else README lists as stable from then on.
 
+## Unreleased
+
+### Added
+
+- `m` in the Metrics tab of a vertex shows only custom metrics, those that the job registers in its
+  own code, without having to know their names.
+
+### Changed
+
+- The history of a metric shows how it moves, where nearly every chart was a full bar before. It
+  runs between the lowest and the highest value, which the new RANGE column tells, and a counter
+  is drawn as its rise per second. Each bar stands for one time that Flink collected, 10 seconds
+  by default, so the chart reaches further back.
+
 ## 0.14.1 - 2026-12-29
 
 ### Fixed

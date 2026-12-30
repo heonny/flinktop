@@ -31,8 +31,8 @@ use actions::{Actions, Target};
 use analysis::{Analysis, Item, Origin};
 use api::{
     CheckpointEntry, Client, ClusterNodes, ExceptionEntry, FlameMode, Focus, Job, JobCache,
-    JobSection, Node, PanelData, PanelTab, PanelWatch, Snapshot, Vertex, VertexTab, Watch,
-    WatchedJob,
+    JobSection, MetricChoice, Node, PanelData, PanelTab, PanelWatch, Snapshot, Vertex, VertexTab,
+    Watch, WatchedJob,
 };
 use diagnosis::{ClusterDiagnosis, Diagnosis};
 use history::MetricHistory;
@@ -152,7 +152,7 @@ pub struct App {
     /// Tab of the panel under the vertex table; kept across jobs and sections.
     pub vertex_tab: VertexTab,
     /// Which metrics of a vertex to show; kept across vertices.
-    pub metric_filter: String,
+    pub metric_choice: MetricChoice,
     /// The filter being typed after `/`, until Enter or Esc.
     pub metric_input: Option<String>,
     pub metric_history: MetricHistory,
@@ -609,7 +609,7 @@ impl App {
         let tab = match watched.watch.section {
             JobSection::Vertices => match self.vertex_tab {
                 VertexTab::Detail => return None,
-                VertexTab::Metrics => PanelTab::Metrics(self.metric_filter.clone()),
+                VertexTab::Metrics => PanelTab::Metrics(self.metric_choice.clone()),
                 VertexTab::FlameGraph => PanelTab::FlameGraph(self.flame_mode),
                 tab => PanelTab::Vertex(tab),
             },
@@ -712,7 +712,7 @@ impl App {
         {
             let vertex_id = &panel.watch.vertex_id;
             self.metric_history
-                .record(&watched.watch.jid, vertex_id, metrics);
+                .record(&watched.watch.jid, vertex_id, metrics, Instant::now());
         }
     }
 
@@ -729,7 +729,10 @@ impl App {
         match code {
             KeyCode::Esc => self.metric_input = None,
             KeyCode::Enter => {
-                self.metric_filter = input.trim().to_owned();
+                self.metric_choice = match input.trim() {
+                    "" => MetricChoice::Usual,
+                    part => MetricChoice::Named(part.to_owned()),
+                };
                 self.metric_input = None;
                 self.panel_scroll.top = 0;
             }
@@ -927,7 +930,7 @@ fn main() -> anyhow::Result<()> {
         detail_table: TableState::default(),
         panel_scroll: Scroll::default(),
         vertex_tab: VertexTab::Detail,
-        metric_filter: String::new(),
+        metric_choice: MetricChoice::default(),
         metric_input: None,
         metric_history: MetricHistory::default(),
         flame_mode: FlameMode::Mixed,
@@ -1343,7 +1346,23 @@ fn run(
                 }),
                 KeyCode::Char('/'),
             ) if app.vertex_tab == VertexTab::Metrics => {
-                app.metric_input = Some(app.metric_filter.clone());
+                app.metric_input = Some(match &app.metric_choice {
+                    MetricChoice::Named(part) => part.clone(),
+                    _ => String::new(),
+                });
+            }
+            (
+                View::JobDetail(Watch {
+                    section: JobSection::Vertices,
+                    ..
+                }),
+                KeyCode::Char('m'),
+            ) if app.vertex_tab == VertexTab::Metrics => {
+                app.metric_choice = match app.metric_choice {
+                    MetricChoice::Custom => MetricChoice::Usual,
+                    _ => MetricChoice::Custom,
+                };
+                app.panel_scroll.top = 0;
             }
             (
                 View::JobDetail(Watch {
@@ -1399,7 +1418,7 @@ mod tests {
             detail_table: TableState::default(),
             panel_scroll: Scroll::default(),
             vertex_tab: VertexTab::Detail,
-            metric_filter: String::new(),
+            metric_choice: MetricChoice::default(),
             metric_input: None,
             metric_history: MetricHistory::default(),
             flame_mode: FlameMode::Mixed,
@@ -2010,18 +2029,18 @@ mod tests {
         let mut app = app();
         app.open(watch("a"));
         app.vertex_tab = VertexTab::Metrics;
-        let sample = || {
+        let sample = |value| {
             let mut opened = snapshot(None, Some((watch("a"), "RUNNING")));
             let job = opened.watched.as_mut().unwrap().loaded.as_mut().unwrap();
             let metric = api::VertexMetric {
                 name: "busy".into(),
-                max: Some(1.0),
-                sum: Some(1.0),
+                max: Some(value),
+                sum: Some(value),
             };
             job.panel = Some(api::LoadedPanel {
                 watch: PanelWatch {
                     vertex_id: "v".into(),
-                    tab: PanelTab::Metrics(String::new()),
+                    tab: PanelTab::Metrics(MetricChoice::Usual),
                 },
                 data: Ok(PanelData::Metrics(api::VertexMetrics {
                     metrics: vec![metric],
@@ -2030,14 +2049,14 @@ mod tests {
             });
             opened
         };
-        app.apply(Ok(sample()));
-        app.apply(Ok(sample()));
+        app.apply(Ok(sample(1.0)));
+        app.apply(Ok(sample(2.0)));
         assert_eq!(app.metric_history.of("busy").len(), 2);
 
         app.vertex_tab = VertexTab::SubTasks;
         app.apply(Ok(snapshot(None, Some((watch("a"), "RUNNING")))));
         app.vertex_tab = VertexTab::Metrics;
-        app.apply(Ok(sample()));
+        app.apply(Ok(sample(3.0)));
         assert_eq!(app.metric_history.of("busy").len(), 1);
     }
 
@@ -2046,9 +2065,9 @@ mod tests {
         let mut app = app();
         let mut press = |code: KeyCode| {
             app.type_filter(code.into());
-            (app.metric_filter.clone(), app.metric_input.clone())
+            (app.metric_choice.clone(), app.metric_input.clone())
         };
-        assert_eq!(press(KeyCode::Char('x')), (String::new(), None));
+        assert_eq!(press(KeyCode::Char('x')), (MetricChoice::Usual, None));
 
         app.metric_input = Some("in".into());
         app.type_filter(KeyCode::Char('q').into());
@@ -2056,7 +2075,12 @@ mod tests {
         app.type_filter(KeyCode::Backspace.into());
         assert_eq!(app.metric_input.as_deref(), Some("in"));
         app.type_filter(KeyCode::Enter.into());
-        assert_eq!((app.metric_filter.as_str(), app.metric_input), ("in", None));
+        assert_eq!(app.metric_choice, MetricChoice::Named("in".into()));
+        assert_eq!(app.metric_input, None);
+
+        app.metric_input = Some(" ".into());
+        app.type_filter(KeyCode::Enter.into());
+        assert_eq!(app.metric_choice, MetricChoice::Usual);
     }
 
     #[test]

@@ -1,5 +1,7 @@
 //! Metrics of the selected vertex with a sparkline of what they were while on screen.
 
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
 use ratatui::style::Stylize;
@@ -7,14 +9,14 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Wrap};
 
 use super::drilldown::{ScrollTable, render_scroll_table};
-use super::{Scroll, column_widths, fitted_row, format_ago, sparkline};
-use crate::api::{VertexMetric, VertexMetrics};
-use crate::history::MetricHistory;
+use super::{Scroll, bars, column_widths, fitted_row, format_ago, format_millis};
+use crate::api::{MetricChoice, VertexMetric, VertexMetrics};
+use crate::history::{MetricHistory, per_second};
 
 /// The filter as it is applied, and what is being typed after `/`.
 #[derive(Clone, Copy)]
 pub struct Filter<'a> {
-    pub applied: &'a str,
+    pub applied: &'a MetricChoice,
     pub typing: Option<&'a str>,
 }
 
@@ -26,11 +28,11 @@ pub fn filter_note(filter: Filter, shown: Option<(usize, usize)>) -> Line<'stati
         Some((shown, matching)) if shown < matching => format!(", first {shown} of {matching}"),
         _ => String::new(),
     };
-    if filter.applied.is_empty() {
-        Line::from(" / to choose others by name ")
-    } else {
-        Line::from(format!(" filter: {}{count} ", filter.applied))
-    }
+    Line::from(match filter.applied {
+        MetricChoice::Usual => " / to choose others by name, m for custom ones ".to_owned(),
+        MetricChoice::Custom => format!(" custom metrics{count}, m for the usual ones "),
+        MetricChoice::Named(part) => format!(" filter: {part}{count} "),
+    })
 }
 
 pub fn render(
@@ -46,6 +48,8 @@ pub fn render(
     if metrics.metrics.is_empty() {
         let text = if metrics.available == 0 {
             "Flink has not reported any metrics of this vertex yet."
+        } else if *filter.applied == MetricChoice::Custom {
+            "No custom metrics found in this vertex. Another may have some: j and k select it."
         } else {
             "No metric has this in its name."
         };
@@ -57,26 +61,83 @@ pub fn render(
         Constraint::Fill(3),
         Constraint::Length(10),
         Constraint::Length(10),
+        Constraint::Length(15),
         Constraint::Fill(2),
     ];
     let columns = column_widths(area, &widths);
     let history_width = columns.last().copied().unwrap_or(0);
     let rows = metrics.metrics.iter().map(|metric| {
         let sum = metric.sum.filter(|_| metric.is_additive());
+        let (range, chart) = history_text(metric, history, history_width.into());
         let cells = [
             Span::raw(name_end(&metric.name, columns[0].into())),
             Span::raw(value_text(metric, metric.max)),
             Span::raw(value_text(metric, sum)),
-            sparkline(history.of(&metric.name), history_width.into()).cyan(),
+            Span::raw(range),
+            chart.cyan(),
         ];
         fitted_row(cells, &columns)
     });
     let table = ScrollTable {
-        header: &["METRIC", "MAX", "SUM", "HISTORY"],
+        header: &["METRIC", "MAX", "SUM", "RANGE", "HISTORY"],
         rows: rows.collect(),
         widths,
     };
     render_scroll_table(frame, area, block, table, scroll);
+}
+
+/// The part of a chart's height that a value has to move by, relative to its size, so that a
+/// small wobble does not look like a swing.
+const LEAST_SPAN: f64 = 0.2;
+
+/// The lowest and highest value of the chart, and the chart between them. A count that only
+/// rises is drawn as how fast it does, and a watermark as how far it is behind.
+fn history_text(metric: &VertexMetric, history: &MetricHistory, width: usize) -> (String, String) {
+    let samples = history.of(&metric.name);
+    let is_watermark = metric.name.ends_with("Watermark");
+    let is_count = metric.is_count(samples.iter().map(|(_, value)| *value));
+    let values: Vec<f64> = if is_count {
+        per_second(samples)
+    } else if is_watermark {
+        samples.iter().filter_map(watermark_delay).collect()
+    } else {
+        samples.iter().map(|(_, value)| *value).collect()
+    };
+    let shown = &values[values.len().saturating_sub(width)..];
+    if shown.is_empty() {
+        return ("-".to_owned(), String::new());
+    }
+    let low = shown.iter().copied().fold(f64::INFINITY, f64::min);
+    let high = shown.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let text = |value: f64| {
+        if is_watermark {
+            format_millis(value as i64)
+        } else {
+            short(value)
+        }
+    };
+    let range = if text(low) == text(high) {
+        text(low)
+    } else {
+        format!("{}-{}", text(low), text(high))
+    };
+    let unit = if is_count { "/s" } else { "" };
+
+    let span = (high - low).max(high.abs() * LEAST_SPAN);
+    // Just below the middle, where a steady value stays on one bar.
+    let mut bottom = low - (span - (high - low)) * 0.45;
+    if low >= 0.0 {
+        bottom = bottom.max(0.0);
+    }
+    (range + unit, bars(shown, bottom, bottom + span))
+}
+
+/// In milliseconds; `None` before the first watermark and after the end of the input.
+fn watermark_delay((at, watermark): &(Instant, f64)) -> Option<f64> {
+    let is_time = *watermark > 0.0 && *watermark < i64::MAX as f64;
+    let read_at = SystemTime::now().checked_sub(at.elapsed())?;
+    let read_at = read_at.duration_since(UNIX_EPOCH).ok()?.as_millis() as f64;
+    is_time.then(|| (read_at - watermark).max(0.0))
 }
 
 /// Names differ at their end, as in `Shuffle.Netty.Input.Buffers.inPoolUsage`, so a long
@@ -105,18 +166,24 @@ fn value_text(metric: &VertexMetric, value: Option<f64>) -> String {
             v => format_ago(v as i64),
         };
     }
+    short(value)
+}
+
+fn short(value: f64) -> String {
     match value.abs() {
         v if v >= 1e12 => format!("{value:.1e}"),
         v if v >= 1e9 => format!("{:.1}G", value / 1e9),
         v if v >= 1e6 => format!("{:.1}M", value / 1e6),
         v if v >= 1e4 => format!("{:.1}k", value / 1e3),
-        _ if value.fract() == 0.0 => format!("{value:.0}"),
+        v if v >= 100.0 || value.fract() == 0.0 => format!("{value:.0}"),
         _ => format!("{value:.2}"),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     #[test]
@@ -124,6 +191,53 @@ mod tests {
         assert_eq!(name_end("Input.Buffers.inPoolUsage", 12), "…inPoolUsage");
         assert_eq!(name_end("inPoolUsage", 11), "inPoolUsage");
         assert_eq!(name_end("ab", 0), "…");
+    }
+
+    fn drawn(name: &str, values: &[f64]) -> (String, String) {
+        let metric = |value| VertexMetric {
+            name: name.into(),
+            max: Some(value),
+            sum: Some(value),
+        };
+        let mut history = MetricHistory::default();
+        let mut now = Instant::now();
+        for value in values {
+            let metrics = VertexMetrics {
+                metrics: vec![metric(*value)],
+                ..VertexMetrics::default()
+            };
+            history.record("j", "v", &metrics, now);
+            now += Duration::from_secs(20);
+        }
+        history_text(&metric(0.0), &history, 4)
+    }
+
+    #[test]
+    fn a_chart_spans_what_the_values_did() {
+        let text = |range: &str, chart: &str| (range.to_owned(), chart.to_owned());
+
+        let rate = "numRecordsInPerSecond";
+        assert_eq!(
+            drawn(rate, &[1200.0, 1200.0, 1550.0, 1900.0]),
+            text("1200-1900", "▁▁▅█")
+        );
+        assert_eq!(drawn(rate, &[1000.0, 1001.0]), text("1000-1001", "▄▄"));
+        assert_eq!(drawn(rate, &[0.0, 0.0]), text("0", "▁▁"));
+        assert_eq!(drawn(rate, &[]), text("-", ""));
+        assert_eq!(
+            drawn("numRecordsIn", &[9e6, 9e6, 9e6 + 200.0, 9e6 + 2200.0]),
+            text("10-100/s", "▁█")
+        );
+    }
+
+    #[test]
+    fn a_watermark_is_drawn_as_how_far_it_is_behind() {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let behind = |seconds: f64| now.as_millis() as f64 - seconds * 1000.0;
+        let name = "currentInputWatermark";
+        let (range, chart) = drawn(name, &[i64::MIN as f64, behind(200.0)]);
+        assert_eq!((range.as_str(), chart.chars().count()), ("3m 20s", 1));
+        assert_eq!(drawn(name, &[i64::MIN as f64]).1, "");
     }
 
     #[test]
@@ -138,6 +252,7 @@ mod tests {
         };
 
         assert_eq!(text("inPoolUsage", 0.25), "0.25");
+        assert_eq!(text("numRecordsInPerSecond", 2577.18), "2577");
         assert_eq!(text("numRecordsIn", 9_999.0), "9999");
         assert_eq!(text("numRecordsIn", 12_345.0), "12.3k");
         assert_eq!(text("numBytesIn", 2.5e9), "2.5G");

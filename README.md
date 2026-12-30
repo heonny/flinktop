@@ -163,7 +163,7 @@ it stays `unknown`.
 | `PageUp` / `PageDown` | Scroll the panel under a table, the Diagnosis section, or a page of text; in a node's text, `Space` goes down a page too |
 | `g` / `Home`, `G` / `End` | Jump to the top or the end of a node's text |
 | `/`, `n` / `N` | Search a node's text, ignoring the case of ASCII letters, then go to the next or previous match |
-| `/`, `m` | In the vertex panel: filter the Metrics tab by name, and change the mode of the FlameGraph tab |
+| `/`, `m` | In the vertex panel: filter the Metrics tab by name; show only custom metrics there, or change the mode of the FlameGraph tab |
 | `x` | In a job, with `--allow-actions`: open the actions |
 | `f` | Follow a log: reload it every refresh interval and stay at its end |
 | `Esc` / `h` / `←` / `Backspace` | Back one level. `Esc` first ends a search or an investigation, and quits from the job list |
@@ -185,8 +185,9 @@ The vertex panel has more tabs, switched with `[` and `]`: the vertex's subtasks
 earlier attempts, the subtasks grouped by TaskManager, back pressure and watermark per subtask, user
 accumulators, and a timeline of the states each subtask went through. The last two are:
 
-- **Metrics:** the usual metrics with a sparkline of their values since the tab was opened.
-  `/` chooses others by a part of their name.
+- **Metrics:** the usual metrics with a chart of how they moved since the tab was opened, and the
+  range it covers. `m` shows only the custom ones, which your job registers itself, and `/` chooses
+  by a part of their name.
 - **FlameGraph:** where the task threads spend their time, as text, with your own code in
   bold. `m` switches between all, on-CPU and off-CPU samples. The cluster needs
   `rest.flamegraph.enabled: true`, and it samples the threads only while someone looks.

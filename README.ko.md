@@ -145,7 +145,7 @@ job은 상태를 잃게 되므로 제공하지 않습니다. 입력한 숫자는
 | `PageUp` / `PageDown` | 표 아래 패널이나 Diagnosis 절 스크롤, 또는 텍스트 한 페이지 이동. 노드 화면 텍스트에서는 `Space`로도 한 페이지 내려감 |
 | `g` / `Home`, `G` / `End` | 노드 화면 텍스트의 맨 위 또는 맨 끝으로 이동 |
 | `/`, `n` / `N` | 노드 화면 텍스트 검색. ASCII 영문자는 대소문자를 구분하지 않으며, 다음이나 이전 결과로 이동 |
-| `/`, `m` | vertex 패널에서 Metrics 탭을 이름으로 거르기, FlameGraph 탭의 모드 바꾸기 |
+| `/`, `m` | vertex 패널에서 Metrics 탭을 이름으로 거르기. `m`은 Metrics 탭에서 커스텀 메트릭만 보기, FlameGraph 탭에서 모드 바꾸기 |
 | `x` | `--allow-actions`로 켰을 때 job에서 작업 메뉴 열기 |
 | `f` | log 따라가기. 갱신 주기마다 다시 읽고 끝에 머무름 |
 | `Esc` / `h` / `←` / `Backspace` | 한 단계 뒤로. `Esc`는 검색이나 원인 찾기를 먼저 끝내고, job 목록에서는 종료 |
@@ -167,8 +167,8 @@ vertex 패널에는 `[`와 `]`로 전환하는 탭이 더 있습니다. vertex�
 이전 시도, subtask를 TaskManager별로 묶은 목록, subtask별 back pressure와 watermark, user accumulator, 그리고 각
 subtask가 거친 상태의 timeline입니다. 마지막 두 탭은 다음과 같습니다.
 
-- **Metrics:** 자주 보는 지표와, 탭을 연 뒤의 값 변화를 sparkline으로 보여 줍니다. `/`를 누르고 이름
-  일부를 입력하면 다른 지표를 고를 수 있습니다.
+- **Metrics:** 자주 보는 지표와, 탭을 연 뒤의 값 변화를 차트와 그 범위로 보여 줍니다. `m`을 누르면 job
+  코드에서 직접 등록한 커스텀 메트릭만 나오고, `/`를 누르고 이름 일부를 입력하면 다른 지표를 고를 수 있습니다.
 - **FlameGraph:** task thread가 어디에 시간을 쓰는지 텍스트로 보여 주고, 직접 작성한 코드는 굵게
   표시합니다. `m`으로 전체, on-CPU, off-CPU를 전환합니다. 클러스터에 `rest.flamegraph.enabled: true`가
   필요하며, Flink는 누군가 볼 때만 thread를 표본 추출합니다.

@@ -11,7 +11,7 @@ pub use attempts::{AttemptCache, EarlierAttempts};
 pub use checkpoint::{CheckpointOperator, CheckpointSubtask, CheckpointSubtasks, OpenCheckpoint};
 pub use flamegraph::{FlameGraph, FlameMode, Frame};
 pub use job::{ExecutionConfig, JobPage, ResourceRequirements, Skew, VertexSkew};
-pub use metrics::{VertexMetric, VertexMetrics};
+pub use metrics::{MetricChoice, VertexMetric, VertexMetrics};
 use nodes::encode_segment;
 pub use nodes::{
     Environment, Jar, LogFile, Node, NodeContent, NodeMetrics, NodeTab, NodeText, Profile,

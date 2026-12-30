@@ -6,7 +6,7 @@ use serde::{Deserialize, Deserializer};
 use super::{
     AttemptCache, CheckpointSubtasks, Client, EarlierAttempts, Metric, OpenCheckpoint, VertexTotals,
 };
-use super::{FlameGraph, FlameMode, VertexMetrics};
+use super::{FlameGraph, FlameMode, MetricChoice, VertexMetrics};
 
 /// Tabs of the panel under the vertex table, in the order `[` and `]` walk them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,8 +65,7 @@ impl VertexTab {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PanelTab {
     Vertex(VertexTab),
-    /// Metrics whose name contains this text, or the usual ones if it is empty.
-    Metrics(String),
+    Metrics(MetricChoice),
     FlameGraph(FlameMode),
     /// The vertex's subtasks in the checkpoint with this id.
     Checkpoint(u64),
@@ -278,8 +277,8 @@ impl Client {
         let vertex = format!("/jobs/{jid}/vertices/{}", watch.vertex_id);
         let tab = match &watch.tab {
             PanelTab::Vertex(tab) => tab,
-            PanelTab::Metrics(filter) => {
-                let metrics = self.vertex_metrics(&vertex, filter);
+            PanelTab::Metrics(choice) => {
+                let metrics = self.vertex_metrics(&vertex, choice);
                 return Some(metrics.map(PanelData::Metrics));
             }
             PanelTab::FlameGraph(mode) => {

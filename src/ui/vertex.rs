@@ -65,7 +65,7 @@ pub fn render_panel(
             render_detail(frame, area, block, (detail, vertex, view.clock), scroll);
             return;
         }
-        VertexTab::Metrics => PanelTab::Metrics(view.filter.applied.to_owned()),
+        VertexTab::Metrics => PanelTab::Metrics(view.filter.applied.clone()),
         VertexTab::FlameGraph => PanelTab::FlameGraph(view.flame_mode),
         tab => PanelTab::Vertex(tab),
     };

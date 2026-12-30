@@ -2,7 +2,18 @@
 
 use super::{AggregatedMetric, Client, encode_segment};
 
-/// Shown without a filter, in this order.
+/// Which metrics of a vertex to show.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum MetricChoice {
+    #[default]
+    Usual,
+    /// Those that the job registers itself.
+    Custom,
+    /// Those with this text in their name.
+    Named(String),
+}
+
+/// Shown as the usual ones, in this order.
 const DEFAULT_METRICS: [&str; 10] = [
     "numRecordsInPerSecond",
     "numRecordsOutPerSecond",
@@ -18,6 +29,73 @@ const DEFAULT_METRICS: [&str; 10] = [
 
 /// How far a source is behind; the names start with the operator's.
 const PENDING_RECORDS: &str = ".pendingRecords";
+
+/// What Flink names the metrics of an operator, without a `PerSecond` at the end: from its
+/// `MetricNames`, and from its window, CEP and SQL operators.
+const FLINKS_NAMES: [&str; 49] = [
+    "alreadyCommittedCommittables",
+    "accumulatedActiveTimeMs",
+    "accumulatedIdleTimeMs",
+    "accumulatedPausedTimeMs",
+    "activeTimeMs",
+    "bundleRatio",
+    "bundleSize",
+    "currentEmitEventTimeLag",
+    "currentFetchEventTimeLag",
+    "currentOutputWatermark",
+    "currentSendTime",
+    "currentWatermark",
+    "failedCommittables",
+    "hitCount",
+    "idleTimeMs",
+    "lateRecordsDroppedRate",
+    "latestLoadTime",
+    "leftLateRecordsDroppedRate",
+    "leftNumLateRecordsDropped",
+    "loadCount",
+    "missCount",
+    "numBytesIn",
+    "numBytesOut",
+    "numBytesSend",
+    "numCachedBytes",
+    "numCachedRecords",
+    "numFiredTimers",
+    "numLateRecordsDropped",
+    "numLoadFailures",
+    "numRecordsIn",
+    "numRecordsInErrors",
+    "numRecordsOut",
+    "numRecordsOutErrors",
+    "numRecordsSend",
+    "numRecordsSendErrors",
+    "numSplitsProcessed",
+    "pausedTimeMs",
+    "pendingBytes",
+    "pendingCommittables",
+    "pendingRecords",
+    "retriedCommittables",
+    "rightLateRecordsDroppedRate",
+    "rightNumLateRecordsDropped",
+    "sourceIdleTime",
+    "successfulCommittables",
+    "totalCommittables",
+    "watermarkAlignmentDrift",
+    "watermarkLag",
+    "watermarkLatency",
+];
+
+/// Groups below an operator that Flink, its Kafka connector and its state backends fill.
+const FLINKS_GROUPS: [&str; 9] = [
+    "KafkaConsumer",
+    "KafkaProducer",
+    "KafkaSourceReader",
+    "asyncProcessing",
+    "asyncStateProcessing",
+    "forst",
+    "rocksdb",
+    "topn",
+    "watermark",
+];
 
 /// Words in the names of shares, times, positions and statistics, which mean nothing when added
 /// up. `rate` is here since a job's own `hitRate` is a share, although Kafka's rates are not.
@@ -52,6 +130,12 @@ const NOT_ADDITIVE: [&str; 28] = [
     "watermark",
 ];
 
+/// Words in the names of what is there right now, unlike a count of all that has been.
+const CURRENT: [&str; 15] = [
+    "active", "backlog", "blocking", "buffered", "cached", "current", "flight", "length", "open",
+    "pending", "per", "queue", "running", "size", "used",
+];
+
 /// A vertex can have hundreds.
 const MOST_AT_ONCE: usize = 30;
 
@@ -80,7 +164,7 @@ fn query(names: &[&str]) -> (String, usize) {
 #[derive(Debug, Default)]
 pub struct VertexMetrics {
     pub metrics: Vec<VertexMetric>,
-    /// How many names match the filter, of which only the first are loaded.
+    /// How many are chosen, of which only the first are loaded.
     pub matching: usize,
     /// How many metrics the vertex has; 0 until Flink has collected any.
     pub available: usize,
@@ -102,6 +186,28 @@ impl VertexMetric {
             || !words(name)
                 .iter()
                 .any(|word| NOT_ADDITIVE.contains(&word.as_str()) || is_percentile(word))
+    }
+
+    /// Whether it counts all that has been, so that only its rise says something. `values` are
+    /// past ones, as a metric that a job registers may turn out to go down.
+    pub fn is_count(&self, values: impl Iterator<Item = f64> + Clone) -> bool {
+        let name = self.name.rsplit('.').next().unwrap_or(&self.name);
+        if !self.is_additive()
+            || words(name)
+                .iter()
+                .any(|word| CURRENT.contains(&word.as_str()))
+        {
+            return false;
+        }
+        // Flink's own counts start over when the job restarts.
+        let is_flinks = name
+            .strip_prefix("num")
+            .is_some_and(|rest| rest.starts_with(char::is_uppercase));
+        let has_risen = values.clone().next() < values.clone().last();
+        is_flinks
+            || (has_risen
+                && values.clone().all(|value| value.fract() == 0.0)
+                && values.clone().zip(values.skip(1)).all(|(a, b)| a <= b))
     }
 
     /// The value for the vertex as a whole: the sum, or that of the highest subtask.
@@ -139,21 +245,45 @@ fn is_percentile(word: &str) -> bool {
         .is_some_and(|rest| rest.parse::<u16>().is_ok())
 }
 
-fn choose<'a>(available: &'a [String], filter: &str) -> Vec<&'a str> {
+/// Flink does not say who registered a metric. A job can only do so in an operator, whose name
+/// comes first, so what is left there without Flink's own names is taken for the job's.
+fn is_custom(metric: &str) -> bool {
+    let mut parts = metric.split('.');
+    let (operator, Some(name)) = (parts.next(), parts.next_back()) else {
+        return false;
+    };
+    let name = name.strip_suffix("PerSecond").unwrap_or(name);
+    let is_input_watermark = name.starts_with("currentInput") && name.ends_with("Watermark");
+    let is_state_access = name.to_lowercase().contains("state")
+        && ["Latency", "KeySize", "ValueSize"]
+            .iter()
+            .any(|measured| name.contains(measured));
+    operator != Some("Shuffle")
+        && !FLINKS_NAMES.contains(&name)
+        && !is_input_watermark
+        && !is_state_access
+        && !name.ends_with("Materialization")
+        && !parts.any(|group| FLINKS_GROUPS.contains(&group))
+}
+
+fn choose<'a>(available: &'a [String], choice: &MetricChoice) -> Vec<&'a str> {
     let names = || available.iter().map(String::as_str);
-    if filter.is_empty() {
-        let mut chosen: Vec<&str> = names().filter(|n| n.ends_with(PENDING_RECORDS)).collect();
-        chosen.extend(
-            DEFAULT_METRICS
-                .iter()
-                .filter_map(|wanted| names().find(|name| name == wanted)),
-        );
-        return chosen;
-    }
-    let filter = filter.to_lowercase();
-    let mut chosen: Vec<&str> = names()
-        .filter(|name| name.to_lowercase().contains(&filter))
-        .collect();
+    let mut chosen: Vec<&str> = match choice {
+        MetricChoice::Usual => {
+            let usual = DEFAULT_METRICS.iter();
+            return names()
+                .filter(|name| name.ends_with(PENDING_RECORDS))
+                .chain(usual.filter_map(|wanted| names().find(|name| name == wanted)))
+                .collect();
+        }
+        MetricChoice::Custom => names().filter(|name| is_custom(name)).collect(),
+        MetricChoice::Named(part) => {
+            let part = part.to_lowercase();
+            names()
+                .filter(|name| name.to_lowercase().contains(&part))
+                .collect()
+        }
+    };
     chosen.sort_unstable();
     chosen
 }
@@ -163,12 +293,12 @@ impl Client {
     pub(super) fn vertex_metrics(
         &self,
         vertex: &str,
-        filter: &str,
+        choice: &MetricChoice,
     ) -> anyhow::Result<VertexMetrics> {
         let path = format!("{vertex}/subtasks/metrics");
         let available: Vec<AggregatedMetric> = self.get(&path)?;
         let available: Vec<String> = available.into_iter().map(|metric| metric.id).collect();
-        let mut chosen = choose(&available, filter);
+        let mut chosen = choose(&available, choice);
         let matching = chosen.len();
         let (query, count) = query(&chosen);
         chosen.truncate(count);
@@ -209,7 +339,7 @@ mod tests {
         .map(str::to_owned);
 
         assert_eq!(
-            choose(&available, ""),
+            choose(&available, &MetricChoice::Usual),
             [
                 "Source__a.pendingRecords",
                 "numRecordsInPerSecond",
@@ -217,10 +347,10 @@ mod tests {
             ]
         );
         assert_eq!(
-            choose(&available, "RECORDSin"),
+            choose(&available, &MetricChoice::Named("RECORDSin".into())),
             ["Join[8].numRecordsIn", "numRecordsInPerSecond"]
         );
-        assert!(choose(&available, "nothing").is_empty());
+        assert!(choose(&available, &MetricChoice::Named("nothing".into())).is_empty());
     }
 
     #[test]
@@ -246,7 +376,9 @@ mod tests {
             ),
         ]);
 
-        let loaded = client.vertex_metrics("/v", "join").unwrap();
+        let loaded = client
+            .vertex_metrics("/v", &MetricChoice::Named("join".into()))
+            .unwrap();
 
         assert_eq!((loaded.matching, loaded.available), (1, 2));
         assert_eq!(loaded.metrics[0].overall(), Some(7.0));
@@ -265,6 +397,43 @@ mod tests {
 
         assert_eq!(overall("busyTimeMsPerSecond"), 900.0);
         assert_eq!(overall("Shuffle.Netty.Input.numBytesInLocal"), 1700.0);
+    }
+
+    #[test]
+    fn tells_what_a_job_registers_from_what_flink_does() {
+        let custom = [
+            "Parse.expiredDropped",
+            "Parse.expiredDroppedPerSecond",
+            "Parse.orders.sizes_p99",
+            "Source__a.deserializer.orders.tooLarge",
+            "split.watermarks",
+        ];
+        let flinks = [
+            "busyTimeMsPerSecond",
+            "mailboxLatencyMs_p99",
+            "Shuffle.Netty.Input.Buffers.inPoolUsage",
+            "Parse.numRecordsInPerSecond",
+            "Join[8].currentInput1Watermark",
+            "Join[8].leftNumLateRecordsDropped",
+            "Source__a.watermarkLag",
+            "Source__a.split.t-0.watermark.idleTimeMsPerSecond",
+            "Source__a.KafkaSourceReader.topic.t.partition.0.currentOffset",
+            "Sink__Writer.KafkaProducer.record-send-total",
+            "Window.sums.valueStateGetLatency_p99",
+            "Window.sums.stateClearLatency_max",
+            "Window.sums.mapStatePutValueSize_mean",
+            "Window.asyncStateProcessing.numInFlightRecords",
+            "Window.sums.rocksdb.num-running-flushes",
+        ];
+        assert_eq!(custom.iter().find(|name| !is_custom(name)), None);
+        assert_eq!(flinks.iter().find(|name| is_custom(name)), None);
+
+        let available = [custom.as_slice(), &flinks].concat();
+        let available: Vec<String> = available.into_iter().map(str::to_owned).collect();
+        assert_eq!(
+            choose(&available, &MetricChoice::Custom).len(),
+            custom.len()
+        );
     }
 
     #[test]
@@ -306,5 +475,28 @@ mod tests {
         ];
         assert_eq!(counts.iter().find(|name| !is_additive(name)), None);
         assert_eq!(others.iter().find(|name| is_additive(name)), None);
+    }
+
+    #[test]
+    fn tells_a_count_from_what_is_there_right_now() {
+        let is_count = |name: &str, values: &[f64]| {
+            VertexMetric {
+                name: name.into(),
+                max: None,
+                sum: None,
+            }
+            .is_count(values.iter().copied())
+        };
+        assert!(is_count("Parse.orders.expiredDropped", &[1.0, 1.0, 4.0]));
+        assert!(is_count("numRecordsIn", &[9.0, 2.0]), "after a restart");
+
+        assert!(!is_count("Parse.sessions", &[1.0, 4.0, 3.0]));
+        assert!(!is_count("Parse.temperature", &[1.0, 1.5]));
+        assert!(!is_count("Source__a.assigned-partitions", &[4.0, 4.0]));
+        assert!(!is_count("numRecordsInPerSecond", &[1.0, 2.0]));
+        assert!(!is_count("Source__a.pendingRecords", &[1.0, 2.0]));
+        assert!(!is_count("mailboxQueueSize", &[0.0, 0.0]));
+        assert!(!is_count("Join[8].numCachedRecords", &[1.0, 2.0]));
+        assert!(!is_count("currentInputWatermark", &[1.0, 2.0]));
     }
 }
