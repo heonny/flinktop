@@ -83,6 +83,8 @@ its tabs for the selected vertex:
 | Metrics | How a metric moves over time, such as `pendingRecords`, how far a Kafka source is behind. Press `/` to choose metrics by name. `m` shows only the custom ones, which your job registers itself. Flink does not mark them, so flinktop leaves out the names it knows as Flink's; those of a less common connector may remain, and one of yours that is named like Flink's is missing. MAX is the highest subtask, SUM all of them. SUM is `-` where the name speaks of something that does not add up, such as a time, a share or a `...Rate`. Counts per second are summed. HISTORY gets a new bar each time Flink collects, every 10 seconds by default, and RANGE says what its lowest and highest bar stand for. A counter that only rises is drawn as its rise per second, marked `/s`, which takes about 20 seconds to appear. |
 | FlameGraph | Which code keeps a busy vertex busy. Follow the widest bars down to the bold rows, which are your own code. |
 
+![The Metrics tab after m: four metrics that the job registers itself, and how they moved](docs/img/metrics.png)
+
 Before raising parallelism, check two limits that flinktop shows:
 
 - **Free slots** in the header. A job cannot use more slots than the cluster has free.

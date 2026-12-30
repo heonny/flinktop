@@ -194,6 +194,8 @@ accumulators, and a timeline of the states each subtask went through. The last t
 
 ![A running job's vertices, with the back pressure of the selected one's subtasks in the panel](docs/img/job-running.png)
 
+![The Metrics tab after m: four metrics that the job registers itself, and how they moved](docs/img/metrics.png)
+
 `Enter` on a checkpoint opens it: which operators acknowledged it, how long each took and
 how much it stored, and for the selected operator the start delay, alignment, sync and async
 time of every subtask. `[` and `]` switch the checkpoint list to the job's checkpoint

@@ -175,6 +175,8 @@ subtask가 거친 상태의 timeline입니다. 마지막 두 탭은 다음과 �
 
 ![실행 중인 job의 vertex와, 선택한 vertex의 subtask별 back pressure](docs/img/job-running.png)
 
+![Metrics 탭에서 m을 누른 모습: job이 직접 등록한 메트릭 네 개와 그 변화](docs/img/metrics.png)
+
 체크포인트에서 `Enter`를 누르면 상세 화면이 열립니다. 어느 operator가 응답했는지, 각각 얼마나
 걸리고 얼마나 저장했는지 보여 주고, 선택한 operator는 subtask마다 시작 지연, 정렬, sync, async 시간을
 보여 줍니다. 체크포인트 목록에서 `[`와 `]`를 누르면 job의 체크포인트 설정으로 바뀌며, 값마다 그 값을

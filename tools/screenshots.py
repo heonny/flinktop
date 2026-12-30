@@ -3,7 +3,7 @@
 
 usage: tools/screenshots.py <flinktop binary for Linux> <Chrome>
 
-Starts a Flink cluster of its own in docker and removes it. Takes about 3 minutes. flinktop runs
+Starts a Flink cluster of its own in docker and removes it. Takes about 4 minutes. flinktop runs
 in a container too, so this also works on macOS.
 """
 
@@ -263,6 +263,17 @@ def actions(screen):
     time.sleep(1)
 
 
+def open_metrics(screen):
+    screen.shows("Payment Fraud Detection")
+    screen.open_job("Payment Fraud Detection", "1")
+    screen.press("j", *"]" * 8, "m")
+    screen.shows("fraud.flagged")
+
+
+def metrics(screen):
+    screen.shows(r"fraud\.flagged.*/s")
+
+
 KOREAN = ["--lang", "ko"]
 ENGLISH = ["--lang", "en"]
 PICTURES = {
@@ -278,6 +289,7 @@ PICTURES = {
     "actions": (actions, 26, [*ENGLISH, "--allow-actions"]),
     "analysis.ko": (analysis, 26, KOREAN),
     "diagnosis.ko": (diagnosis, 32, KOREAN),
+    "metrics": (metrics, 26, ENGLISH),
 }
 
 
@@ -285,6 +297,8 @@ def take_all(chrome, folder):
     # tmux takes no dot in the name of a session.
     screens = {name: Screen(name.replace(".", "-"), rows, options)
                for name, (_, rows, options) in PICTURES.items()}
+    # Its charts get a bar every 10 seconds from now on, so it comes last.
+    open_metrics(screens["metrics"])
     # A bottleneck has to last 20 seconds before it is one.
     time.sleep(35)
     for name, (go_there, _, _) in PICTURES.items():

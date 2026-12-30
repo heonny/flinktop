@@ -9,6 +9,8 @@ import org.apache.flink.api.common.state.ValueStateDescriptor;
 import org.apache.flink.api.common.typeinfo.Types;
 import org.apache.flink.api.connector.source.util.ratelimit.RateLimiterStrategy;
 import org.apache.flink.connector.datagen.source.DataGeneratorSource;
+import org.apache.flink.metrics.Counter;
+import org.apache.flink.metrics.Gauge;
 import org.apache.flink.streaming.api.datastream.DataStream;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 import org.apache.flink.streaming.api.functions.sink.v2.DiscardingSink;
@@ -30,7 +32,7 @@ public class Demo {
             case "fraud" -> {
                 env.enableCheckpointing(10_000);
                 read(env, "Payments", 400, Long.MAX_VALUE).keyBy(n -> n % 5_000)
-                    .map(new Count()).name("Score by card").setParallelism(2).rebalance()
+                    .map(new Score()).name("Score by card").setParallelism(2).rebalance()
                     .filter(n -> n % 7 == 0).name("Suspicious only").rebalance()
                     .sinkTo(new DiscardingSink<>()).name("Alerts");
                 env.execute("Payment Fraud Detection");
@@ -93,6 +95,43 @@ public class Demo {
         public Long map(Long n) throws Exception {
             seen.update(seen.value() == null ? 1 : seen.value() + 1);
             return n;
+        }
+    }
+
+    /** Registers metrics of its own, which come and go like waves. */
+    static class Score extends Count {
+        private transient Counter flagged;
+        private transient Counter blocked;
+
+        @Override
+        public void open(OpenContext context) {
+            super.open(context);
+            var metrics = getRuntimeContext().getMetricGroup().addGroup("fraud");
+            flagged = metrics.counter("flagged");
+            blocked = metrics.counter("blocked");
+            // A lambda that uses no variable is one object for all subtasks in a TaskManager, and
+            // Flink 2.3 reported it for one of them only.
+            int subtask = getRuntimeContext().getTaskInfo().getIndexOfThisSubtask();
+            metrics.gauge("openReviews",
+                (Gauge<Long>) () -> Math.round(40 - 6 * subtask + 25 * wave(140)));
+            metrics.gauge("averageRisk",
+                (Gauge<Double>) () -> 0.4 - 0.05 * subtask + 0.2 * wave(100));
+        }
+
+        @Override
+        public Long map(Long payment) throws Exception {
+            if (Math.random() < 0.12 + 0.1 * wave(90)) {
+                flagged.inc();
+                if (Math.random() < 0.2 + 0.15 * wave(60)) {
+                    blocked.inc();
+                }
+            }
+            return super.map(payment);
+        }
+
+        /** From -1 to 1 and back. */
+        private static double wave(int seconds) {
+            return Math.sin(2 * Math.PI * System.currentTimeMillis() / 1000 / seconds);
         }
     }
 
