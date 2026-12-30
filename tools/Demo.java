@@ -51,6 +51,17 @@ public class Demo {
                     .sinkTo(new DiscardingSink<>()).name("Audit log");
                 env.execute("Stock Sync");
             }
+            case "returns" -> {
+                env.enableCheckpointing(10_000);
+                var returns = read(env, "Returns", 400, Long.MAX_VALUE);
+                var checked = returns.rebalance()
+                    .map(new Lookup(3)).name("Check condition").setParallelism(2);
+                checked.rebalance().sinkTo(new DiscardingSink<>()).name("Returns archive");
+                // The desk also reads every return as it comes in, past the check.
+                checked.keyBy(n -> n % 500).union(returns.broadcast())
+                    .sinkTo(new DiscardingSink<>()).name("Refund desk");
+                env.execute("Returns Handling");
+            }
             case "import" -> {
                 read(env, "Price list", 5_000, 20_000).rebalance()
                     .sinkTo(new DiscardingSink<>()).name("Product catalog");

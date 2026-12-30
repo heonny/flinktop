@@ -243,7 +243,7 @@ or yellow for the cause of a bottleneck, yellow for a vertex that waits for it, 
 its state when the vertex is not running. Move between the cards with the arrows or `h` `j` `k`
 `l`; the panel under them shows the selected vertex in detail, and `Enter` opens it in the Vertices
 section with all its tabs. A graph larger than the screen follows the selected card and shows whole
-stages only; `┄` marks a line that goes on in a stage off screen. While records leave a vertex, a
+stages only; `»` and `«` mark a line that goes on in a stage off screen. While records leave a vertex, a
 bold piece moves along its lines to the vertices that read it: green, or yellow and red as the
 back pressure of the vertex or the busy time of the one it leads into, as the vertex table colors
 them. `f` stops it, which saves a slow connection a few
@@ -252,6 +252,8 @@ of 100 columns or more, a map next to the panel shows the whole graph as dots, g
 has a plain frame and else in the color of the frame, with a frame around the stages and rows on
 screen. `m` switches to a list of the vertices with the lines to their left, which also takes the
 place of the cards where they do not fit.
+
+![The graph of a job: a source feeds a busy vertex and, past it, one of the two sinks](docs/img/graph.png)
 
 The Cluster view lists the JobManager, then each TaskManager with its slots, CPU load,
 heap and managed memory use, and last heartbeat; for a TaskManager, the panel shows its

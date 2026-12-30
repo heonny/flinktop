@@ -223,7 +223,7 @@ job을 열면 graph부터 나오고, job 안 어디서든 `g`를 누르면 graph
 빨강이나 노랑이고, 그 병목을 기다리는 vertex는 노랑이며, 실행 중이 아닌 vertex는 상태 색으로
 표시됩니다. 화살표나 `h` `j` `k` `l`로 카드를 옮기면 아래 패널이 선택한 vertex를 자세히 보여
 주고, `Enter`는 그 vertex를 Vertices 절에서 모든 탭과 함께 엽니다. 화면보다 큰 graph는 선택한
-카드를 따라 움직이고 단계를 통째로만 보여 줍니다. 화면 밖 단계로 이어지는 선은 `┄`로 표시합니다.
+카드를 따라 움직이고 단계를 통째로만 보여 줍니다. 화면 밖 단계로 이어지는 선은 `»`와 `«`로 표시합니다.
 vertex에서 레코드가 나가는 동안에는 굵은 조각이 선을 따라 그 vertex를 읽는 쪽으로 움직입니다.
 조각은 초록이고, 그 vertex의 back pressure나 선이 들어가는 vertex의 busy에 따라 vertex 표와 같은
 기준으로 노랑이나 빨강이 됩니다. `f`로 멈출 수 있고, 느린
@@ -231,6 +231,8 @@ vertex에서 레코드가 나가는 동안에는 굵은 조각이 선을 따라 
 테두리에 색이 없는 카드는 초록 점이고, 나머지는 테두리와 같은 색입니다. 지금 화면에 있는 단계와
 행에는 네모를 칩니다. `m`은 vertex 목록과 그 왼쪽의 선으로
 바꿔 보여 주며, 카드가 들어가지 않는 크기에서는 이 목록이 대신 나옵니다.
+
+![job의 graph: source가 바쁜 vertex로, 그리고 그 vertex를 건너뛰어 두 sink 중 하나로 이어지는 모습](docs/img/graph.png)
 
 Cluster 화면은 JobManager와 각 TaskManager를 나열하고, slot, CPU 부하, heap과 managed memory
 사용량, 마지막 heartbeat를 보여 줍니다. TaskManager를 선택하면 패널에 주소, 하드웨어, 메모리

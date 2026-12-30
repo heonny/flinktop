@@ -24,7 +24,7 @@ TERMINAL = "flinktop-demo-terminal"
 COLUMNS = 120
 # The width of a character of Menlo at 14px.
 CELL = 8.43
-JOBS = ["import", "stock", "tracking", "fraud", "enrichment"]
+JOBS = ["import", "stock", "tracking", "fraud", "returns", "enrichment"]
 CONFIG = """jobmanager.rpc.address: jobmanager
 taskmanager.numberOfTaskSlots: 5
 taskmanager.memory.process.size: 1400m
@@ -224,6 +224,16 @@ def investigation(screen):
     screen.shows("Likely")
 
 
+def graph(screen):
+    screen.select("Returns Handling")
+    screen.press("Enter")
+    screen.shows("#2 Check condition")
+    # To the vertex that both sinks read, once its load is known.
+    screen.press("l")
+    screen.shows(r"busy \d\d%")
+    time.sleep(2)
+
+
 def job_running(screen):
     screen.open_job("Order Enrichment", "1")
     screen.press("j", "]", "]", "]", "]")
@@ -280,6 +290,7 @@ PICTURES = {
     "jobs": (jobs, 18, ENGLISH),
     "analysis": (analysis, 26, ENGLISH),
     "investigation": (investigation, 20, ENGLISH),
+    "graph": (graph, 30, ENGLISH),
     "job-running": (job_running, 26, ENGLISH),
     "checkpoint": (checkpoint, 26, ENGLISH),
     "exceptions": (exceptions, 28, ENGLISH),
