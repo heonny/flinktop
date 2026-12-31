@@ -79,7 +79,9 @@ docker rm -f flinktop-jobmanager flinktop-taskmanager
 | `src/tls.rs` | Certificates for HTTPS |
 | `tools/` | A local Flink cluster, and a check of every screen against it |
 | `src/history.rs` | Past values behind the sparklines |
-| `src/scan.rs` | Background diagnosis of all jobs for the Jobs view |
+| `src/scan.rs` | Background diagnosis of all jobs and nodes for the Jobs and Analysis views |
+| `src/analysis.rs` | The problems of all jobs and nodes in one list |
+| `src/investigation.rs`, `src/investigation/` | The search for the cause of one problem in logs and threads |
 | `src/node.rs`, `src/node/`, `src/viewer.rs` | Logs, thread dumps, configuration and metrics of a node |
 | `src/ui.rs`, `src/ui/` | Drawing; `src/ui/advice/` puts findings into words |
 
@@ -106,7 +108,10 @@ Commit messages start with a type, such as `feat: add ...`, `fix:`, `docs:`, `re
 For maintainers: set the version in `Cargo.toml`, run `cargo build` so that `Cargo.lock`
 follows, date the section in `CHANGELOG.md`, commit, and push a tag such as `v0.3.0`. The
 release workflow checks that the tag matches the version, then builds and publishes the
-binaries.
+binaries. Once they are published, set every `url` and `sha256` in `Formula/flinktop.rb` of
+[homebrew-tap](https://github.com/heonny/homebrew-tap) to the new release, from its
+`SHA256SUMS`. Nothing does that by itself, and `brew install` stays at the old version until
+then.
 
 By contributing, you agree that your work is licensed under the
 [Apache License, Version 2.0](LICENSE).

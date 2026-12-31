@@ -63,6 +63,44 @@ job의 **Vertices** 절을 엽니다. 각 행은 job graph의 vertex 하나이�
 선에는 레코드를 나누는 방식이 붙어 있으므로, 바쁜 vertex로 들어가는 선이 `HASH`라면 쏠림을
 확인할 key가 그쪽입니다. `Enter`는 선택한 카드를 Vertices 절에서 엽니다.
 
+### graph의 선에 붙은 이름
+
+선에 붙은 이름은 Flink가 한 vertex의 레코드를 다음 vertex의 subtask들에 어떻게 나눠 주는지를
+나타냅니다. job graph의 일부라서 job이 도는 동안 바뀌지 않고, 그래서 항상 화면에 떠 있습니다.
+레코드가 흐르고 있다는 것은 선 위를 움직이는 조각이 알려 줍니다.
+
+| 선의 표시 | Flink의 이름 | 레코드를 받는 subtask | job이 느릴 때의 의미 |
+|---|---|---|---|
+| `FWD` | FORWARD | 번호가 같은 subtask. 두 vertex의 병렬도가 같습니다. | 느린 subtask 하나가 바로 앞의 subtask 하나만 붙잡습니다. |
+| `REBAL` | REBALANCE | 다음 vertex의 모든 subtask가 차례로 하나씩. 두 vertex의 병렬도가 다르고 job이 다른 방식을 정하지 않으면 Flink가 이 방식을 고릅니다. | 고르지 않은 입력을 고르게 펴 줍니다. 그 뒤에 쏠림이 있다면 원인은 다른 데 있습니다. |
+| `RESCALE` | RESCALE | 차례로 하나씩이지만, 보내는 subtask에 딸린 일부 subtask에만. | 고르지 않은 입력이 그대로 넘어갑니다. |
+| `HASH` | HASH | `keyBy`한 key가 속한 subtask. | 쏠림을 찾을 자리입니다. 레코드가 많은 key 하나가 subtask 하나를 계속 바쁘게 합니다. **Data Skew**를 여세요. |
+| `BCAST` | BROADCAST | 모든 subtask. 각자 복사본을 받습니다. | 규칙이나 설정처럼 모든 subtask가 알아야 하는 작은 스트림에 쓰는 방식입니다. 큰 스트림이면 크기에 병렬도를 곱한 만큼 비용이 듭니다. |
+
+`GLOBAL`, `SHUFFLE`, `CUSTOM` 같은 나머지 방식은 Flink가 쓰는 이름 그대로 나옵니다.
+
+### `REBAL`은 Kafka 리밸런싱이 아닙니다
+
+`REBAL`은 두 vertex 사이를 지나는 레코드에 대한 것입니다. Kafka source의 어느 subtask가 어느
+파티션을 읽는지는 source vertex 안에서 정해지고, graph의 선에는 나타나지 않습니다.
+
+Flink의 `KafkaSource`는 일반 Kafka consumer와 달리 파티션 배정을 consumer group에 맡기지 않습니다.
+enumerator가 파티션을 source subtask에 차례로 나눠 주고, group id는 커밋하는 offset의 이름으로만
+쓰입니다. 그래서 Flink job의 group에서는 Kafka 리밸런싱이 일어나지 않고, 그 때문에 멈추는 일도
+없습니다.
+
+파티션 수가 source에 주는 영향입니다.
+
+| 파티션과 병렬도 | 일어나는 일 | flinktop에서 보이는 곳 |
+|---|---|---|
+| 파티션이 병렬도보다 적음 | 파티션을 받지 못한 subtask는 아무것도 읽지 않습니다. | source의 **SubTasks** 탭에서 REC OUT이 0에 머무는 subtask. |
+| 파티션이 병렬도보다 많음 | 한 subtask가 여러 파티션을 읽습니다. 파티션마다 크기가 다르면 subtask 사이가 고르지 않게 됩니다. | **Data Skew**와 source의 SubTasks 탭. source 뒤에 `REBAL`이 있으면 다음 vertex에는 고르게 펴서 넘깁니다. |
+| job이 도는 중에 파티션이 늘어남 | source가 `partition.discovery.interval.ms` 간격으로 새 파티션을 찾습니다. Flink의 Kafka connector 문서에 적힌 기본값은 5분입니다. 새 파티션만 나눠 주고 나머지 배정은 그대로 둡니다. | source의 **Metrics** 탭. `partition currentOffset`으로 거르면 새 파티션마다 행이 생깁니다. |
+
+어느 subtask가 어느 파티션을 읽는지 보여 주는 화면은 flinktop에 없습니다. source가 읽는 파티션은
+Metrics 탭에서 볼 수 있습니다. `/`를 누르고 `partition currentOffset`을 입력하면 파티션마다 읽은
+위치가, `partition committedOffset`을 입력하면 마지막으로 커밋한 위치가 나옵니다.
+
 병목이 무엇을 하느라 바쁜지 보려면 Analysis 화면에서 그 문제를 선택하고 `a`를 누릅니다. 가장
 바쁜 subtask의 thread가 계산 중인지, 외부 시스템 같은 것을 기다리는지 알려 주고, 찾을 수 있으면 코드의 줄도 보여
 줍니다.
@@ -211,6 +249,10 @@ task heap, off-heap, network, managed, metaspace, overhead입니다. `taskmanage
 ## job이 돌지만 진행이 없을 때
 
 job이 RUNNING인데 Vertices 절의 IN/s와 OUT/s가 0에 머물거나, 체크포인트가 끝나지 않는 경우입니다.
+
+흐름이 어디서 멈췄는지는 graph에서 보입니다. 선 위의 조각은 앞 vertex에서 레코드가 나가는 동안에만
+움직입니다. source에서부터 선을 따라가 조각이 없는 첫 선을 찾으세요. `f`로 흐름 표시를 꺼 둔
+경우는 예외입니다.
 
 1. Cluster 화면에서 멈춘 vertex가 도는 TaskManager를 열고 **Thread Dump** 탭으로 갑니다.
 2. `/`를 누르고 vertex 이름을 검색합니다. task thread는 vertex 이름 뒤에 `(1/2)#0`처럼 subtask

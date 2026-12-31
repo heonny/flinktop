@@ -68,6 +68,45 @@ its card has a red or yellow frame, and the cards that wait for it a yellow one.
 them name how the records are distributed, so a `HASH` into a busy vertex points to the key to
 check for skew. `Enter` opens the selected card in the Vertices section.
 
+### The names on the lines of the graph
+
+A name on a line says how Flink distributes the records of a vertex among the subtasks of the
+next one. It is part of the job graph and does not change while the job runs, so it is on screen
+all the time. What shows that records flow is the piece that moves along the line.
+
+| On the line | Flink's name | Which subtask gets a record | What it means when a job is slow |
+|---|---|---|---|
+| `FWD` | FORWARD | The one with the same number. Both vertices have the same parallelism. | A slow subtask holds back exactly the one before it. |
+| `REBAL` | REBALANCE | Each in turn, over all subtasks of the next vertex. Flink chooses it where two vertices differ in parallelism and the job names no other way. | It evens out an uneven input, so skew after it has another cause. |
+| `RESCALE` | RESCALE | Each in turn, but only among the part of the subtasks that belongs to the sender. | An uneven input stays uneven after it. |
+| `HASH` | HASH | The one that the key of the record belongs to, after a `keyBy`. | The place to look for skew: a key with many records keeps one subtask busy. Open **Data Skew**. |
+| `BCAST` | BROADCAST | All of them: each gets its own copy. | It is meant for a small stream that every subtask needs, such as rules or settings. A large stream costs its size times the parallelism. |
+
+Flink's other ways, such as `GLOBAL`, `SHUFFLE` and `CUSTOM`, appear under the name Flink gives
+them.
+
+### `REBAL` is not a Kafka rebalance
+
+`REBAL` is about the records between two vertices. Which subtask of a Kafka source reads which
+partition is decided inside the source vertex, and no line of the graph shows it.
+
+Flink's `KafkaSource` does not leave that to the consumer group, as a plain Kafka consumer does.
+Its enumerator hands the partitions to the source subtasks in turn, and the group id only names
+the offsets that it commits. Kafka therefore never rebalances the group of a Flink job, and
+nothing pauses for it.
+
+What the number of partitions does to the source:
+
+| Partitions and parallelism | What happens | Where flinktop shows it |
+|---|---|---|
+| Fewer partitions than parallelism | The subtasks that get no partition read nothing. | The **SubTasks** tab of the source: subtasks whose REC OUT stays at 0. |
+| More partitions than parallelism | A subtask reads several. Partitions of different size make the subtasks uneven. | **Data Skew**, and the SubTasks tab of the source. A `REBAL` after the source, where the graph has one, evens it out for the next vertex. |
+| Partitions added while the job runs | The source finds them at an interval, `partition.discovery.interval.ms`, which Flink's Kafka connector documents as 5 minutes by default. It hands the new ones out, and the others stay where they are. | The **Metrics** tab of the source: the filter `partition currentOffset` gets a row for each new partition. |
+
+flinktop has no screen that says which subtask reads which partition. The Metrics tab lists the
+partitions that the source reads: press `/` and type `partition currentOffset` for the offset
+that each has reached, or `partition committedOffset` for the one last committed.
+
 To see what a bottleneck spends its time on, select it in the Analysis view and press `a`. It says
 what the thread of the busiest subtask is doing, such as computing or waiting for an external
 system, and names the line of code where it finds one.
@@ -224,6 +263,10 @@ It normally stays within about one `heartbeat.interval`.
 
 In the Vertices section, IN/s and OUT/s stay at 0 while the job is RUNNING, or a
 checkpoint never completes.
+
+The graph shows where the flow stops: a piece moves along a line only while records leave the
+vertex before it. Follow the lines from the source to the first one without a piece, unless
+the flow was switched off with `f`.
 
 1. In the Cluster view, open the TaskManager that runs the stuck vertex, then its
    **Thread Dump** tab.

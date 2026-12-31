@@ -62,11 +62,19 @@ sha256sum --check --ignore-missing SHA256SUMS
 tar -xzf flinktop-*-x86_64-unknown-linux-musl.tar.gz
 ```
 
-Rust 1.88 이상과 C 컴파일러가 있으면 직접 빌드할 수도 있습니다.
+압축을 풀면 파일과 이름이 같은 디렉터리가 생기고, 그 안에 `flinktop`과 이 README, 문제 진단 가이드가
+들어 있습니다. 거기서 `flinktop`을 실행하거나 `PATH`에 있는 디렉터리로 복사하세요.
+
+Rust 1.88 이상과 C 컴파일러가 있으면 직접 빌드할 수도 있습니다. Intel Mac용 파일과 Homebrew
+formula는 없으므로 Intel Mac에서는 이 방법을 씁니다.
 
 ```bash
 cargo install --locked --git https://github.com/heonny/flinktop
 ```
+
+올릴 때는 `brew upgrade flinktop`을 실행하거나, 새 릴리즈의 파일을 받거나, `cargo install` 명령을
+다시 실행합니다. `flinktop --version`으로 실행 중인 버전을, [변경 이력](CHANGELOG.md)에서 바뀐 점을
+확인하세요. 1.0 전에는 릴리즈에서 키와 옵션이 바뀔 수 있습니다.
 
 ## 사용법
 
@@ -107,6 +115,7 @@ flinktop --url http://jobmanager:8081 --allow-actions
 
 ![x를 눌러 연 job의 작업 목록](docs/img/actions.png)
 
+- 붙여넣은 답은 받지 않습니다. 한꺼번에 들어온 키는 버리고 직접 입력하라고 알립니다.
 - 요청을 스스로 다시 보내지 않습니다. 응답을 받지 못하면 `unknown`으로 표시하고, 보내기 전에 정한 id로 결과를 계속
   조회합니다. 결과를 알 때까지는 `x`에서 같은 요청을 같은 id로 다시 보낼 수 있습니다. 취소와
   병렬도 변경에는 id가 없으므로 job을 보고 확인하고, 결과를 모르는 동안에도 `x`에서 모든 작업을 고를 수 있습니다.
@@ -144,7 +153,7 @@ job은 상태를 잃게 되므로 제공하지 않습니다. 입력한 숫자는
 | 키 | 동작 |
 |---|---|
 | `j` / `↓`, `k` / `↑` | 선택 이동, 또는 텍스트 한 줄 스크롤 |
-| `Enter` / `l` / `→` | 선택한 job, 문제, 체크포인트, 노드, log 파일 열기 |
+| `Enter` / `l` / `→` | 선택한 job, 문제, 체크포인트, 노드, log 파일 열기. job graph의 카드에서 `Enter`는 선택한 vertex를 Vertices 절에서 열기 |
 | `a` | Analysis 화면에서 선택한 문제의 원인 찾기 |
 | `Tab` | Jobs, Cluster, Analysis 화면, job의 절, 노드의 탭 사이 전환 |
 | `Shift+Tab` | 이전 화면이나 job의 이전 절로 이동 |
@@ -194,7 +203,8 @@ subtask가 거친 상태의 timeline입니다. 마지막 두 탭은 다음과 �
 - **Metrics:** 자주 보는 지표와, 탭을 연 뒤의 값 변화를 차트와 그 범위로 보여 줍니다. `m`을 누르면 job
   코드에서 직접 등록한 커스텀 메트릭, 한 번 더 누르면 vertex의 모든 지표가 나옵니다. `/`를 누르면 전체
   지표가, 이미 filter가 있으면 그 결과가 나오고, 입력하는 동안 바로 좁혀집니다. `kafka lag`처럼 띄어 쓰면 두 단어가 모두 든 이름만
-  남습니다. Enter는 filter를 유지하고, Esc는 자주 보는 지표로 돌아갑니다. 고른 지표가 바뀌면
+  남습니다. Enter는 filter를 유지합니다. 입력 중의 Esc는 입력 전으로 되돌리고, 그 뒤의 Esc가 자주 보는
+  지표로 돌아갑니다. 고른 지표가 바뀌면
   차트는 처음부터 다시 쌓입니다.
 - **FlameGraph:** task thread가 어디에 시간을 쓰는지 텍스트로 보여 주고, 직접 작성한 코드는 굵게
   표시합니다. `m`으로 전체, on-CPU, off-CPU를 전환합니다. 클러스터에 `rest.flamegraph.enabled: true`가
@@ -213,11 +223,14 @@ subtask가 거친 상태의 timeline입니다. 마지막 두 탭은 다음과 �
 
 `5`로 여는 Job 절은 job의 실행 설정과 사용자 파라미터를 보여 주고, `[`와 `]`로 user accumulator,
 job graph, Data Skew로 전환합니다. Data Skew는 vertex마다 subtask가 레코드를 얼마나 고르지 않게 받는지
-보여 줍니다. `db.password`처럼 이름이 비밀 값으로 보이는 파라미터는 Flink가 값을 가려서 보냅니다.
+보여 줍니다. `db.password`처럼 이름이 비밀 값으로 보이는 파라미터는 Flink가 값을 가려서 보냅니다. job은 이
+페이지들 중 세 번째인 graph에서 열리므로 `5`를 눌러도 그대로입니다. 설정을 보려면 `[`를 두 번
+누르세요.
 
 job을 열면 graph부터 나오고, job 안 어디서든 `g`를 누르면 graph로 돌아옵니다. vertex마다 카드를 하나씩 그리고, 카드에는 상태,
 병렬도, BUSY, BP를 적습니다. 카드는 데이터 흐름의 단계마다 한 열씩 놓입니다. 카드 사이의 선에는
-`HASH`, `FWD`, `REBAL`처럼 레코드를 나누는 방식이 붙습니다. 여러 vertex에서 온 선이 카드 앞에서
+`HASH`, `FWD`, `REBAL`처럼 레코드를 나누는 방식이 붙습니다. 각 방식의 뜻은
+[가이드](GUIDE.ko.md#graph의-선에-붙은-이름)에 있습니다. 여러 vertex에서 온 선이 카드 앞에서
 합쳐지는데 방식이 서로 다르면 `#1 BCAST, #3 HASH`처럼 vertex 번호와 함께 적습니다. 단계를 건너뛰는
 선은 그 단계의 카드 사이로 지나갑니다. 병목의 원인인 vertex는 카드 테두리가
 빨강이나 노랑이고, 그 병목을 기다리는 vertex는 노랑이며, 실행 중이 아닌 vertex는 상태 색으로

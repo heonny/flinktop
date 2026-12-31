@@ -67,11 +67,19 @@ sha256sum --check --ignore-missing SHA256SUMS
 tar -xzf flinktop-*-x86_64-unknown-linux-musl.tar.gz
 ```
 
-With Rust 1.88 or later and a C compiler, you can build it instead:
+The archive unpacks into a directory of its own name, which holds `flinktop`, this README and
+the troubleshooting guide. Run `flinktop` from there, or copy it to a directory on your `PATH`.
+
+With Rust 1.88 or later and a C compiler, you can build it instead. A Mac with an Intel
+processor has no archive and no Homebrew formula, so this is the way there:
 
 ```bash
 cargo install --locked --git https://github.com/heonny/flinktop
 ```
+
+To upgrade, run `brew upgrade flinktop`, download the archive of the new release, or run the
+`cargo install` line again. `flinktop --version` says which version runs, and the
+[changelog](CHANGELOG.md) what changed: before 1.0, a release may change keys and options.
 
 ## Usage
 
@@ -117,6 +125,8 @@ its id. Where those are all zeros, as they can be in application mode, it asks f
 
 ![The actions of a job, chosen with x](docs/img/actions.png)
 
+- It does not take a pasted answer. Keys that arrive all at once are dropped, and it asks you to
+  type.
 - It never repeats a request by itself. If the answer gets lost, it says `unknown` and keeps asking
   Flink for the outcome, by an id chosen before sending. Until that is known, `x` offers to
   send the same request again under the same id. A cancel or rescale has no id: flinktop watches
@@ -162,7 +172,7 @@ it stays `unknown`.
 | Key | Action |
 |---|---|
 | `j` / `↓`, `k` / `↑` | Move selection, or scroll a text by a line |
-| `Enter` / `l` / `→` | Open the selected job, problem, checkpoint, node or log file |
+| `Enter` / `l` / `→` | Open the selected job, problem, checkpoint, node or log file. On the cards of a job's graph, `Enter` opens the selected vertex in the Vertices section |
 | `a` | In the Analysis view, look for the cause of the selected problem |
 | `Tab` | Switch between the Jobs, Cluster and Analysis views, a job's sections, or a node's tabs |
 | `Shift+Tab` | Go to the previous view, or the previous section of a job |
@@ -212,8 +222,8 @@ accumulators, and a timeline of the states each subtask went through. The last t
 - **Metrics:** the usual metrics with a chart of how they moved since the tab was opened, and the
   range it covers. `m` goes on to the custom ones, which your job registers itself, and then to
   all that the vertex has. `/` narrows them, or what an earlier filter left, down while you
-  type: `kafka lag` keeps the names that have both words. Enter keeps the filter, and Esc goes
-  back to the usual metrics. The charts start over when the choice of metrics changes.
+  type: `kafka lag` keeps the names that have both words. Enter keeps the filter. Esc
+  while you type undoes it, and Esc after that goes back to the usual metrics. The charts start over when the choice of metrics changes.
 - **FlameGraph:** where the task threads spend their time, as text, with your own code in
   bold. `m` switches between all, on-CPU and off-CPU samples. The cluster needs
   `rest.flamegraph.enabled: true`, and it samples the threads only while someone looks.
@@ -232,11 +242,13 @@ configuration, with each value under the option that sets it.
 The Job section, on `5`, shows the job's execution configuration and user parameters, and
 with `[` and `]` its user accumulators, the job graph,
 and Data Skew: how unevenly each vertex's subtasks receive records. Flink itself hides the values of parameters whose
-names look like secrets, such as `db.password`.
+names look like secrets, such as `db.password`. A job opens on its graph, which is the third of
+these pages, so `5` stays there: press `[` twice for the configuration.
 
 A job opens on its graph, and `g` goes back to it from anywhere in the job. It draws a card for each vertex, with its state,
 parallelism, BUSY and BP, in one column for each stage of the flow. The lines between the cards
-name how the records are distributed, such as `HASH`, `FWD` or `REBAL`. Where lines from several
+name how the records are distributed, such as `HASH`, `FWD` or `REBAL`, which the
+[guide](GUIDE.md#the-names-on-the-lines-of-the-graph) explains. Where lines from several
 vertices join before a card and differ in that, each is named with its vertex, as in
 `#1 BCAST, #3 HASH`. A line that passes a stage runs between the cards of it. The frame of a card is red
 or yellow for the cause of a bottleneck, yellow for a vertex that waits for it, and in the color of
